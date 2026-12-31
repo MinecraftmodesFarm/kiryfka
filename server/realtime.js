@@ -58,7 +58,6 @@ export function attachRealtime(io) {
       const u = await C.userById(me), peer = await C.userById(Number(to) || 0);
       if (!u || u.status !== 'active') C.fail(403, 'Звонки недоступны');
       if (!peer || peer.id === me || peer.status === 'banned') C.fail(404, 'Пользователь не найден');
-      if (peer.is_bot) C.fail(400, 'Боту позвонить нельзя. Для показа есть «Тестовый звонок» в настройках звуков.');
       // звонить можно тем, с кем уже есть личный чат с перепиской, или друзьям
       const friend = await one("SELECT 1 FROM friends WHERE status='accepted' AND ((a=$1 AND b=$2) OR (a=$2 AND b=$1))", [me, peer.id]);
       if (!friend) C.fail(403, 'Звонить можно только друзьям');

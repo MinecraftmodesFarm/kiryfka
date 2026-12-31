@@ -1,9 +1,8 @@
 import express from 'express';
-import crypto from 'node:crypto';
+import { saveUpload } from './files.js';
 import bcrypt from 'bcryptjs';
 import { q, one } from './db.js';
 import * as C from './core.js';
-import { createDemo, botReply } from './demo.js';
 
 export const api = express.Router();
 const { fail } = C;
@@ -47,19 +46,13 @@ async function checkPassword(req) {
   C.rateLimit('login:' + req.ip, 30, 600e3);
   const username = String(req.body.username || '').trim().toLowerCase();
   C.rateLimit('login-u:' + username, 15, 600e3);
-  const u = await one('SELECT * FROM users WHERE username=$1 AND is_bot=false AND demo=false', [username]);
+  const u = await one('SELECT * FROM users WHERE username=$1', [username]);
   if (!u || !(await bcrypt.compare(String(req.body.password || ''), u.pass_hash))) fail(401, 'Неверный логин или пароль');
   if (u.status === 'banned') fail(403, 'Аккаунт заблокирован администратором');
   return u;
 }
 api.post('/login', auth(async (req, res) => {
   const u = await checkPassword(req);
-  await C.createSession(res, u.id, 'user');
-  return C.publicUser(u, u.id);
-}));
-api.post('/demo', auth(async (req, res) => {
-  C.rateLimit('demo:' + req.ip, 6, 3600e3);
-  const u = await createDemo();
   await C.createSession(res, u.id, 'user');
   return C.publicUser(u, u.id);
 }));
@@ -105,7 +98,6 @@ api.patch('/me', active(async req => {
   await C.pushMe(u.id);
 }));
 api.post('/password', active(async req => {
-  if (req.user.demo) fail(403, 'В демо пароль не меняется');
   if (!(await bcrypt.compare(String(req.body.old || ''), req.user.pass_hash))) fail(403, 'Старый пароль неверный');
   const p = req.body.password;
   if (typeof p !== 'string' || p.length < 8 || p.length > 72) fail(400, 'Пароль: от 8 до 72 символов');
@@ -113,38 +105,22 @@ api.post('/password', active(async req => {
 }));
 
 // ---------- файлы ----------
-api.post('/upload', (req, res, next) => {
-  C.sessionUser(req.headers.cookie).then(u => {
-    if (!u) return next(new C.HttpError(401, 'Требуется вход'));
-    if (u.status === 'frozen') return next(new C.HttpError(403, 'Аккаунт заморожен'));
-    req.user = u;
-    // демо-аккаунты ограничены, чтобы не забивали базу
-    express.raw({ type: () => true, limit: u.demo ? 5 * 1024 * 1024 : C.limits(u).file })(req, res, next);
-  }).catch(next);
-}, h(async req => {
+api.post('/upload', active(async req => {
   C.rateLimit('up:' + req.user.id, 60, 600e3);
-  if (!Buffer.isBuffer(req.body) || !req.body.length) fail(400, 'Пустой файл');
-  const used = await one('SELECT COALESCE(SUM(size),0)::bigint AS s FROM files WHERE owner_id=$1', [req.user.id]);
-  if (Number(used.s) + req.body.length > (C.isPremium(req.user) ? 300e6 : 100e6)) fail(413, 'Закончилось место в хранилище');
-  const id = crypto.randomUUID();
-  const name = String(req.query.name || 'file').replace(/[\x00-\x1f\\/]/g, '_').slice(0, 120);
-  const mime = String(req.query.type || 'application/octet-stream').slice(0, 100);
-  await q('INSERT INTO files(id,owner_id,name,mime,size,data) VALUES($1,$2,$3,$4,$5,$6)', [id, req.user.id, name, mime, req.body.length, req.body]);
-  return { id, name, mime, size: req.body.length };
+  return saveUpload(req, req.user);
 }));
 
 // ---------- люди и друзья ----------
-const visibleTo = (me, other) => other.demo_owner ? other.demo_owner === me.id : (!me.demo && !other.demo);
 api.get('/users/search', user(async req => {
   const s = String(req.query.q || '').trim().replace(/^@/, '').slice(0, 30);
   if (s.length < 2) return [];
   const rows = await q(`SELECT * FROM users WHERE (strpos(username,lower($1))>0 OR upper(nex_id)=upper($1) OR strpos(lower(display_name),lower($1))>0)
     AND id<>$2 AND status<>'banned' LIMIT 40`, [s, req.user.id]);
-  return rows.filter(r => visibleTo(req.user, r)).slice(0, 20).map(r => C.publicUser(r));
+  return rows.slice(0, 20).map(r => C.publicUser(r));
 }));
 async function reachable(req, id) {
   const other = await C.userById(int(id));
-  if (!other || other.status === 'banned' || !visibleTo(req.user, other)) fail(404, 'Пользователь не найден');
+  if (!other || other.status === 'banned') fail(404, 'Пользователь не найден');
   return other;
 }
 api.get('/users/:id', user(async req => {
@@ -168,7 +144,7 @@ api.post('/friends/:id', active(async req => {
   const other = await reachable(req, req.params.id), me = req.user.id;
   if (other.id === me) fail(400, 'Это вы');
   const rel = await one('SELECT * FROM friends WHERE (a=$1 AND b=$2) OR (a=$2 AND b=$1)', [me, other.id]);
-  if (!rel) await q('INSERT INTO friends(a,b,status) VALUES($1,$2,$3)', [me, other.id, other.is_bot ? 'accepted' : 'pending']);
+  if (!rel) await q('INSERT INTO friends(a,b,status) VALUES($1,$2,$3)', [me, other.id, 'pending']);
   else if (rel.b === me) await q("UPDATE friends SET status='accepted' WHERE a=$1 AND b=$2", [other.id, me]);
   C.emit([me, other.id], 'friends', { from: me, name: req.user.display_name, incoming: !rel });
 }));
@@ -213,12 +189,11 @@ api.post('/chats', active(async req => {
   const title = str(req.body.title, 60, 1), about = str(req.body.about || '', 200);
   let handle = String(req.body.handle || '').trim().toLowerCase().replace(/^@/, '') || null;
   if (handle && !/^[a-z0-9_]{3,30}$/.test(handle)) fail(400, 'Адрес: латиница, цифры и _ (3–30)');
-  if (req.user.demo) handle = null;
   if (handle && await one('SELECT 1 FROM chats WHERE handle=$1', [handle])) fail(409, 'Адрес занят');
   const owned = await one("SELECT count(*)::int AS n FROM members m JOIN chats c ON c.id=m.chat_id WHERE m.user_id=$1 AND m.role='owner' AND c.type<>'saved'", [req.user.id]);
   if (owned.n >= C.limits(req.user).groups) fail(403, 'Достигнут лимит созданных групп и каналов');
-  const c = await one('INSERT INTO chats(type,title,about,handle,demo_owner) VALUES($1,$2,$3,$4,$5) RETURNING id',
-    [type, title, about, handle, req.user.demo ? req.user.id : null]);
+  const c = await one('INSERT INTO chats(type,title,about,handle) VALUES($1,$2,$3,$4) RETURNING id',
+    [type, title, about, handle]);
   await q("INSERT INTO members(chat_id,user_id,role) VALUES($1,$2,'owner')", [c.id, req.user.id]);
   await invite(req, c.id, req.body.members);
   await C.addMessage(c.id, null, { type: 'system', text: `${req.user.display_name}: ${type === 'channel' ? 'канал создан' : 'группа создана'}` });
@@ -274,13 +249,13 @@ api.patch('/chats/:id/prefs', user(async req => {
 }));
 api.get('/channels/search', user(async req => {
   const s = String(req.query.q || '').trim().replace(/^@/, '').slice(0, 30);
-  if (s.length < 2 || req.user.demo) return [];
-  return q(`SELECT id,type,title,about,handle FROM chats WHERE handle IS NOT NULL AND demo_owner IS NULL
+  if (s.length < 2) return [];
+  return q(`SELECT id,type,title,about,handle FROM chats WHERE handle IS NOT NULL
     AND (strpos(handle,lower($1))>0 OR strpos(lower(title),lower($1))>0) LIMIT 20`, [s]);
 }));
 api.post('/channels/:id/join', active(async req => {
-  const c = await one('SELECT * FROM chats WHERE id=$1 AND handle IS NOT NULL AND demo_owner IS NULL', [int(req.params.id)]);
-  if (!c || req.user.demo) fail(404, 'Не найдено');
+  const c = await one('SELECT * FROM chats WHERE id=$1 AND handle IS NOT NULL', [int(req.params.id)]);
+  if (!c) fail(404, 'Не найдено');
   await q('INSERT INTO members(chat_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING', [c.id, req.user.id]);
   C.emit(req.user.id, 'chats');
   return { id: c.id };
@@ -332,7 +307,6 @@ api.post('/chats/:id/messages', active(async req => {
   let replyTo = null;
   if (b.replyTo) replyTo = (await one('SELECT id FROM messages WHERE id=$1 AND chat_id=$2', [int(b.replyTo), m.chat_id]))?.id ?? null;
   const msg = await C.addMessage(m.chat_id, req.user.id, { type, text, fileId, replyTo, meta });
-  botReply(m, req.user, msg).catch(e => console.error(e));
   return msg;
 }));
 async function ownMessage(req) {
@@ -386,7 +360,6 @@ api.post('/messages/:id/forward', active(async req => {
 // ---------- Premium, Stars, подарки ----------
 api.get('/requests', user(req => q('SELECT * FROM requests WHERE user_id=$1 ORDER BY id DESC LIMIT 20', [req.user.id])));
 api.post('/requests', active(async req => {
-  if (req.user.demo) fail(403, 'В демо-режиме запросы не отправляются: Premium и Stars уже выданы');
   C.rateLimit('rq:' + req.user.id, 8, 600e3);
   const kind = req.body.kind === 'stars' ? 'stars' : 'premium', amount = int(req.body.amount);
   if (!(kind === 'stars' ? C.STAR_PACKS : C.PREMIUM_DAYS).includes(amount)) fail(400, 'Нет такого пакета');
@@ -402,7 +375,7 @@ api.get('/gifts/stock', user(async () => Object.fromEntries((await q('SELECT * F
 api.post('/gifts/send', active(async req => {
   const gift = C.GIFTS.find(g => g.type === req.body.type) || fail(400, 'Нет такого подарка');
   const to = int(req.body.to) === req.user.id ? req.user : await reachable(req, req.body.to);
-  if (to.id !== req.user.id && !to.is_bot &&
+  if (to.id !== req.user.id &&
     !await one("SELECT 1 FROM friends WHERE status='accepted' AND ((a=$1 AND b=$2) OR (a=$2 AND b=$1))", [req.user.id, to.id]))
     fail(403, 'Подарки можно отправлять друзьям');
   const note = str(req.body.note || '', 140);

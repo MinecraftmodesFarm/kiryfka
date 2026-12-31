@@ -27,9 +27,8 @@ const log = (a, action, target = '', details = '') =>
 admin.post('/logout', h(async (req, res) => { await C.dropSession(req.headers.cookie, 'admin'); res.clearCookie('nxa'); }));
 admin.get('/stats', h(async () => {
   const s = await one(`SELECT
-    (SELECT count(*)::int FROM users WHERE NOT is_bot AND NOT demo) AS users,
-    (SELECT count(*)::int FROM users WHERE demo) AS demos,
-    (SELECT count(*)::int FROM users WHERE premium_until>now() AND NOT demo AND NOT is_bot) AS premium,
+    (SELECT count(*)::int FROM users) AS users,
+    (SELECT count(*)::int FROM users WHERE premium_until>now()) AS premium,
     (SELECT count(*)::int FROM users WHERE status='banned') AS banned,
     (SELECT count(*)::int FROM messages) AS messages,
     (SELECT count(*)::int FROM requests WHERE status='pending' AND expires_at>now()) AS pending,
@@ -38,19 +37,19 @@ admin.get('/stats', h(async () => {
 }));
 const view = u => ({
   id: u.id, nexId: u.nex_id, username: u.username, name: u.display_name, bio: u.bio, role: u.role, status: u.status,
-  premiumUntil: C.isPremium(u) ? u.premium_until : null, stars: u.stars, demo: u.demo, createdAt: u.created_at,
+  premiumUntil: C.isPremium(u) ? u.premium_until : null, stars: u.stars, createdAt: u.created_at,
   lastSeen: u.last_seen, online: C.online.has(u.id),
 });
 admin.get('/users', h(async req => {
   const s = String(req.query.q || '').trim().replace(/^@/, '').slice(0, 30);
-  const rows = await q(`SELECT * FROM users WHERE NOT is_bot AND
+  const rows = await q(`SELECT * FROM users WHERE
     ($1='' OR strpos(username,lower($1))>0 OR strpos(upper(nex_id),upper($1))>0 OR id::text=$1)
-    ORDER BY demo, id DESC LIMIT 500`, [s]);
+    ORDER BY id DESC LIMIT 500`, [s]);
   return rows.map(view);
 }));
 async function target(req) {
   const u = await C.userById(int(req.params.id));
-  if (!u || u.is_bot) fail(404, 'Аккаунт не найден');
+  if (!u) fail(404, 'Аккаунт не найден');
   return u;
 }
 admin.get('/users/:id', h(async req => {

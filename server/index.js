@@ -9,8 +9,8 @@ import { initDb, q, one, persistent } from './db.js';
 import * as C from './core.js';
 import { api } from './api.js';
 import { admin } from './admin.js';
-import { cleanupDemos } from './demo.js';
 import { attachRealtime } from './realtime.js';
+import { serveFile } from './files.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -29,6 +29,9 @@ async function seedAdmin() {
 
 await initDb();
 await seedAdmin();
+// разовая очистка временных аккаунтов и ботов из прошлой версии
+await q('DELETE FROM chats WHERE demo_owner IS NOT NULL OR id IN (SELECT m.chat_id FROM members m JOIN users u ON u.id=m.user_id WHERE u.demo OR u.is_bot)');
+await q('DELETE FROM users WHERE demo OR is_bot');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -43,35 +46,10 @@ app.use((req, res, next) => {
     return res.status(403).json({ error: 'Запрещено' });
   next();
 });
+process.on('unhandledRejection', e => console.error('unhandled', e));
 app.get('/health', (req, res) => res.json({ ok: true, persistent }));
 
-app.get('/file/:id', async (req, res, next) => {
-  try {
-    const u = await C.sessionUser(req.headers.cookie);
-    if (!u) return res.sendStatus(401);
-    const f = await one(`SELECT id,name,mime,size FROM files f WHERE id=$1 AND (owner_id=$2
-      OR EXISTS(SELECT 1 FROM users WHERE avatar=f.id)
-      OR EXISTS(SELECT 1 FROM messages x JOIN members m ON m.chat_id=x.chat_id AND m.user_id=$2 WHERE x.file_id=f.id))`,
-      [req.params.id, u.id]);
-    if (!f) return res.sendStatus(404);
-    const data = Buffer.from((await one('SELECT data FROM files WHERE id=$1', [f.id])).data);
-    // в браузере открываются только безопасные медиа, остальное — скачивание
-    const inline = /^(image\/(png|jpe?g|webp|gif)|video\/(mp4|webm|quicktime)|audio\/[\w.+-]+)(;.*)?$/.test(f.mime);
-    res.set({
-      'Content-Type': inline ? f.mime : 'application/octet-stream',
-      'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name)}`,
-      'Cache-Control': 'private, max-age=86400', 'Accept-Ranges': 'bytes',
-    });
-    const range = /^bytes=(\d*)-(\d*)$/.exec(req.get('range') || '');
-    if (range && (range[1] || range[2])) {
-      const start = range[1] ? Number(range[1]) : Math.max(0, data.length - Number(range[2]));
-      const end = range[1] && range[2] ? Math.min(Number(range[2]), data.length - 1) : data.length - 1;
-      if (start > end) return res.status(416).set('Content-Range', `bytes */${data.length}`).end();
-      return res.status(206).set('Content-Range', `bytes ${start}-${end}/${data.length}`).end(data.subarray(start, end + 1));
-    }
-    res.end(data);
-  } catch (e) { next(e); }
-});
+app.get('/file/:id', (req, res, next) => serveFile(req, res).catch(next));
 
 app.use('/api', express.json({ limit: '64kb', type: 'application/json' }), (req, res, next) => { req.body ||= {}; next(); });
 app.use('/api/admin', admin);
@@ -101,7 +79,6 @@ setInterval(async () => {
     const expired = await q("UPDATE requests SET status='expired', resolved_at=now() WHERE status='pending' AND expires_at<now() RETURNING *");
     for (const r of expired) C.emit(r.user_id, 'request', r);
     await q('DELETE FROM sessions WHERE expires_at<now()');
-    await cleanupDemos();
   } catch (e) { console.error(e.message); }
 }, 5000).unref();
 

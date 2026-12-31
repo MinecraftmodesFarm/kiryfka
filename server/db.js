@@ -28,7 +28,9 @@ CREATE TABLE IF NOT EXISTS members(
   muted boolean NOT NULL DEFAULT false, pinned boolean NOT NULL DEFAULT false, PRIMARY KEY(chat_id,user_id));
 CREATE TABLE IF NOT EXISTS files(
   id text PRIMARY KEY, owner_id int REFERENCES users(id) ON DELETE SET NULL, name text NOT NULL,
-  mime text NOT NULL, size int NOT NULL, data bytea NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+  mime text NOT NULL, size int NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS file_chunks(
+  file_id text NOT NULL REFERENCES files(id) ON DELETE CASCADE, n int NOT NULL, data bytea NOT NULL, PRIMARY KEY(file_id,n));
 CREATE TABLE IF NOT EXISTS messages(
   id bigserial PRIMARY KEY, chat_id int NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
   sender_id int REFERENCES users(id) ON DELETE SET NULL, type text NOT NULL DEFAULT 'text',
@@ -69,14 +71,14 @@ export async function initDb() {
   const url = process.env.DATABASE_URL;
   if (url) {
     const ssl = /render\.com|sslmode=require/.test(url) ? { rejectUnauthorized: true } : undefined;
-    const pool = new pg.Pool({ connectionString: url, ssl, max: 8, options: '-c search_path=nexora' });
+    const pool = new pg.Pool({ connectionString: url, ssl, max: 5, options: '-c search_path=nexora' });
     pool.on('error', e => console.error('pg pool', e.message));
     await pool.query(SCHEMA);
     run = (sql, p) => pool.query(sql, p);
     persistent = true;
   } else {
     const { PGlite } = await import('@electric-sql/pglite');
-    const db = new PGlite(process.env.DATA_DIR || './data');
+    const db = new PGlite(process.env.DATA_DIR || './data-v2');
     await db.exec(SCHEMA);
     run = (sql, p) => db.query(sql, p);
   }

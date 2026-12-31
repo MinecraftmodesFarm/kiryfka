@@ -31,12 +31,11 @@ function authScreen() {
   const tabs = ['Вход', 'Регистрация'].map((t, i) => h('button', { type: 'button', class: i ? '' : 'on', onclick: () => {
     register = !!i;
     tabs.forEach((b, j) => b.classList.toggle('on', i === j));
-    name.classList.toggle('hidden', !register);
+    nameField.classList.toggle('hidden', !register);
     submit.textContent = register ? 'Создать аккаунт' : 'Войти';
     pass.autocomplete = register ? 'new-password' : 'current-password';
     err.textContent = '';
   } }, t));
-  name.classList.add('hidden');
   const go = async path => {
     err.textContent = '';
     submit.disabled = true;
@@ -46,12 +45,15 @@ function authScreen() {
     } catch (e) { err.textContent = e.message; }
     submit.disabled = false;
   };
-  $('#root').replaceChildren(h('div.auth',
+  const eye = h('button.eye', { type: 'button', title: 'Показать пароль', onclick: () => { pass.type = pass.type === 'password' ? 'text' : 'password'; eye.classList.toggle('on'); } }, icon('eye', 18));
+  const field = (ic, input, extra) => h('div.field', { class: input.className }, icon(ic, 18), input, extra);
+  const nameField = field('user', name), loginField = field('at', login), passField = field('lock', pass, eye);
+  nameField.classList.add('hidden');
+  $('#root').replaceChildren(h('div.auth.login', h('div.blob.b1'), h('div.blob.b2'), h('div.blob.b3'),
     h('form.card', { onsubmit: e => { e.preventDefault(); go(register ? '/register' : '/login'); } },
       h('img.logo', { src: '/icons/logo.png', alt: 'NEXORA' }), h('h1', 'NEXORA'), h('p.muted', 'Без номера телефона. Только логин и пароль.'),
-      h('div.seg', tabs), name, login, pass, err, submit,
-      h('button.btn.ghost', { type: 'button', onclick: () => go('/demo') }, icon('play'), 'Открыть демо'),
-      h('small.muted', 'Демо — временный аккаунт с примерами чатов на 24 часа.'))));
+      h('div.seg', tabs), nameField, loginField, passField, err, submit,
+      h('div.features', [['chat', 'Чаты и каналы'], ['video', 'Звонки'], ['gift', 'Подарки']].map(([i, t]) => h('span', icon(i, 15), t))))));
 }
 
 async function enter() {
@@ -161,11 +163,16 @@ function buildShell() {
     h('button', { class: S.folder === k ? 'on' : '', onclick: e => { S.folder = k; [...ui.folders.children].forEach(b => b.classList.toggle('on', b === e.currentTarget)); renderList(); } }, t)));
   ui.list = h('div.list');
   ui.main = h('main');
+  const tab = (ic, label, fn, cls) => h('button', { class: cls, onclick: fn }, icon(ic, 22), h('span', label));
+  ui.reqDot = h('em.hidden');
+  ui.tabs = h('nav.tabbar', tab('chat', 'Чаты', () => { ui.search.value = ''; onSearch(); ui.list.scrollTo({ top: 0, behavior: 'smooth' }); }, 'on'),
+    h('button', { onclick: showFriends }, icon('users', 22), h('span', 'Друзья'), ui.reqDot),
+    tab('gift', 'Подарки', showStars), tab('menu', 'Меню', showMenu));
   $('#root').replaceChildren(h('div.shell',
     h('aside',
       h('div.top', h('button.ib', { onclick: showMenu, 'aria-label': 'Меню' }, icon('menu')), h('div.search', icon('search', 16), ui.search),
         h('button.ib', { onclick: newChatMenu, 'aria-label': 'Новый чат', title: 'Новый чат' }, icon('plus'))),
-      ui.net, ui.folders, ui.list, ui.meBox),
+      ui.net, ui.folders, ui.list, ui.meBox, ui.tabs),
     ui.main));
   renderMe(); renderMain();
 }
@@ -173,7 +180,7 @@ function renderMe() {
   if (!ui.meBox) return;
   document.body.classList.toggle('premium', S.me.premium);
   ui.meBox.replaceChildren(
-    h('button.me-user', { onclick: editProfile }, avatar(S.me, 38), h('div', h('b', S.me.name, badges(S.me)), h('small', S.me.demo ? 'демо-режим' : S.me.frozen ? 'аккаунт заморожен' : S.me.nexId))),
+    h('button.me-user', { onclick: editProfile }, avatar(S.me, 38), h('div', h('b', S.me.name, badges(S.me)), h('small', S.me.frozen ? 'аккаунт заморожен' : S.me.nexId))),
     h('button.stars-pill', { onclick: showStars }, icon('star', 15), String(S.me.stars)));
 }
 
@@ -223,6 +230,7 @@ function renderList() {
   const chats = S.chats.filter(c => (S.folder === 'all' || c.type === S.folder || (S.folder === 'direct' && c.type === 'saved')) && (!q || c.title.toLowerCase().includes(q)));
   const out = chats.map(chatRow);
   const incoming = S.friends.filter(f => f.relation === 'incoming');
+  ui.reqDot.textContent = incoming.length; ui.reqDot.classList.toggle('hidden', !incoming.length);
   if (!q && incoming.length) out.unshift(h('button.banner', { onclick: showFriends }, icon('users', 16), `Заявки в друзья: ${incoming.length}`));
   if (q && S.found) {
     const { users, channels, messages } = S.found;
@@ -233,7 +241,8 @@ function renderList() {
     if (messages.length) out.push(h('h4', 'Сообщения'), ...messages.map(m => h('button.row', { onclick: () => openChat(m.chatId, m.id) },
       avatar(m.sender, 40), h('div.row-body', h('div.row-top', h('b', S.chats.find(c => c.id === m.chatId)?.title || ''), h('time', day(m.at))), h('div.row-sub', h('span', m.text))))));
   }
-  if (!out.length) out.push(h('div.empty-list', q ? 'Ничего не найдено' : 'Здесь пока пусто. Найдите друга по логину или NEX ID в поиске.'));
+  if (!out.length) out.push(h('div.empty-list', h('span.big', icon(q ? 'search' : 'chat', 30)), h('b', q ? 'Ничего не найдено' : 'Пока нет чатов'),
+    h('p', q ? 'Проверьте логин или NEX ID' : 'Найдите друга по логину или NEX ID в поиске сверху')));
   ui.list.replaceChildren(...out);
 }
 let searchTimer;
@@ -254,13 +263,21 @@ function onSearch() {
 // ============ чат ============
 function renderMain() {
   ui.scroll = null;
-  if (!S.chat) return ui.main.replaceChildren(h('div.welcome', h('img', { src: '/icons/logo.png', alt: '' }), h('h2', 'NEXORA'), h('p', 'Выберите чат или найдите друга по NEX ID')));
+  if (!S.chat) {
+    const card = (ic, title, sub, fn) => h('button.wcard', { onclick: fn }, h('span.tile', icon(ic, 22)), h('b', title), h('small', sub));
+    return ui.main.replaceChildren(h('div.welcome', h('img', { src: '/icons/logo.png', alt: '' }), h('h2', 'NEXORA'), h('p', `Привет, ${S.me.name}! Выберите чат или начните новый`),
+      h('div.wcards',
+        card('search', 'Найти друга', 'по логину или NEX ID', () => ui.search.focus()),
+        card('users', 'Создать группу', 'общение с друзьями', () => createChat('group')),
+        card('copy', 'Мой NEX ID', S.me.nexId, () => navigator.clipboard.writeText(S.me.nexId).then(() => toast('NEX ID скопирован'))))));
+  }
   ui.header = h('header.chat-head');
   ui.pinbar = h('div.pinbar.hidden');
   ui.msgs = h('div.msgs');
   ui.scroll = h('div.scroll', { onscroll: onScroll }, ui.msgs);
   ui.composer = h('footer');
-  ui.main.replaceChildren(ui.header, ui.pinbar, ui.scroll, ui.composer);
+  ui.down = h('button.down.hidden', { title: 'Вниз', onclick: () => ui.scroll.scrollTo({ top: ui.scroll.scrollHeight, behavior: 'smooth' }) }, icon('down', 22));
+  ui.main.replaceChildren(ui.header, ui.pinbar, ui.scroll, h('div.downwrap', ui.down), ui.composer);
   ui.main.ondragover = e => e.preventDefault();
   ui.main.ondrop = e => { e.preventDefault(); if (e.dataTransfer.files.length) sendFiles(e.dataTransfer.files); };
 }
@@ -274,6 +291,7 @@ const openChat = guard(async (id, around) => {
   S.chat = chat; S.messages = []; S.pinned = []; S.reply = S.edit = null;
   if (!document.body.classList.contains('in-chat')) { document.body.classList.add('in-chat'); history.pushState({ chat: 1 }, ''); }
   renderMain(); renderHeader(); renderComposer(); renderList();
+  fill(ui.msgs, [62, 40, 75, 50, 33].map((w, i) => h('div.skeleton', { class: i % 2 ? 'mine' : '', style: `width:${w}%` })));
   const list = await api(`/chats/${id}/messages${around ? '?around=' + around : ''}`);
   if (ticket !== opening) return;
   S.messages = list; S.complete = !around && list.length < 60;
@@ -290,6 +308,7 @@ function closeChat(back = true) {
   setTimeout(() => { if (!S.chat && ui.main) renderMain(); }, 250);
 }
 async function onScroll() {
+  ui.down.classList.toggle('hidden', ui.scroll.scrollHeight - ui.scroll.scrollTop - ui.scroll.clientHeight < 250);
   if (ui.scroll.scrollTop > 80 || S.loading || S.complete || !S.messages.length) return;
   S.loading = true;
   const id = S.chat.id;
@@ -369,7 +388,10 @@ function renderMessages(toBottom) {
   for (const m of S.messages) {
     const d = day(m.at);
     if (d !== lastDay) { out.push(h('div.day', h('span', d))); lastDay = d; }
-    out.push(bubble(m));
+    const prev = S.messages[S.messages.indexOf(m) - 1];
+    const el = bubble(m);
+    if (prev && prev.type !== 'system' && prev.sender.id === m.sender.id && day(prev.at) === d && new Date(m.at) - new Date(prev.at) < 3e5) el.classList.add('cont');
+    out.push(el);
   }
   if (!out.length) out.push(h('div.day', h('span', S.chat.type === 'saved' ? 'Сохраняйте здесь заметки и файлы' : 'Напишите первое сообщение')));
   ui.msgs.replaceChildren(...out);
@@ -477,6 +499,7 @@ const report = guard(async target => {
 
 // ---- ввод сообщения ----
 let drafts = new Map();
+const EMOJI = '😀 😂 🤣 😊 😍 🥰 😘 😎 🤩 🥳 😉 🙃 😇 🤔 🤨 😐 🙄 😴 😢 😭 😡 🤯 😱 🥶 🤝 👍 👎 👏 🙏 💪 👋 ✌️ 🤙 ❤️ 💜 💔 🔥 ✨ ⭐ 🎉 🎁 🎂 🚀 💎 👑 ⚡ 🌙 ☀️ 🐱 🐶 🍕 ☕ 🎮 🎧 📷 📌 ✅ ❌ ❓ 💯'.split(' ');
 function renderComposer(focus) {
   const c = S.chat;
   if (!c || !ui.composer) return;
@@ -531,14 +554,26 @@ function renderComposer(focus) {
       h('button.ib', { onclick: () => { S.reply = S.edit = null; renderComposer(true); } }, icon('close', 16))),
     h('div.composer',
       h('button.ib', { title: 'Прикрепить', onclick: e => popup(e.clientX, e.clientY - 120, [item('video', 'Фото или видео', pick('image/*,video/*')), item('file', 'Файл', pick('', true))]) }, icon('clip')),
-      input, action));
+      h('div.inputwrap', input, h('button.ib', { type: 'button', title: 'Эмодзи', onclick: e => popup(e.clientX - 260, e.clientY - 280,
+        h('div.picker-emoji', EMOJI.map(em => h('button', { onclick: ev => { ev.stopPropagation(); input.setRangeText(em, input.selectionStart, input.selectionEnd, 'end'); input.dispatchEvent(new Event('input')); } }, em)))) }, icon('smile'))),
+      action));
   setAction(); grow();
   if (focus) input.focus();
 }
 async function upload(blob, name) {
-  const limit = S.me.demo ? 5 * 1048576 : S.me.limits.file;
+  const limit = S.me.limits.file;
   if (blob.size > limit) throw new Error(`Файл больше лимита (${size(limit)})${!S.me.premium ? '. В Premium — до 50 МБ' : ''}`);
-  return api(`/upload?name=${encodeURIComponent(name)}&type=${encodeURIComponent(blob.type || 'application/octet-stream')}`, { method: 'POST', raw: blob });
+  const bar = h('i'), label = h('span', name), box = h('div.toast.upload', label, h('div', bar));
+  $('#toasts').append(box);
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', `/api/upload?name=${encodeURIComponent(name)}&type=${encodeURIComponent(blob.type || 'application/octet-stream')}`);
+    x.setRequestHeader('x-nexora', '1'); x.setRequestHeader('content-type', 'application/octet-stream');
+    x.upload.onprogress = e => { bar.style.width = (e.loaded / e.total * 100) + '%'; };
+    x.onload = () => { box.remove(); let d = {}; try { d = JSON.parse(x.responseText); } catch {} x.status === 200 ? resolve(d) : reject(new Error(d.error || 'Не удалось загрузить файл')); };
+    x.onerror = () => { box.remove(); reject(new Error('Нет связи с сервером')); };
+    x.send(blob);
+  });
 }
 const sendFiles = guard(async (files, asFile) => {
   const chatId = S.chat?.id;
@@ -546,7 +581,6 @@ const sendFiles = guard(async (files, asFile) => {
   const reply = S.reply?.id;
   if (S.reply) { S.reply = null; renderComposer(); }
   for (const f of [...files].slice(0, 10)) {
-    toast('Загрузка: ' + f.name);
     const up = await upload(f, f.name);
     await api(`/chats/${chatId}/messages`, { method: 'POST', body: { fileId: up.id, asFile, replyTo: reply } });
     sound.play('send');
@@ -591,20 +625,33 @@ function stopRecording(cancel) {
 }
 
 // ============ меню, профили, группы ============
-function showMenu(e) {
-  popup(8, 56, [
-    item('user', 'Мой профиль', editProfile),
-    item('users', 'Друзья', showFriends),
-    item('bookmark', 'Избранное', guard(async () => openChat((await api('/chats/direct/' + S.me.id, { method: 'POST' })).id))),
-    item('diamond', 'NEXORA Premium', showPremium, 'gold'),
-    item('gift', 'NEX Stars и подарки', showStars),
-    item('sound', 'Звуки', showSounds),
-    item('bell', 'Уведомления', askNotifications),
-    item('install', 'Установить приложение', install),
-    S.me.admin && item('shield', 'Админ-панель', () => window.open('/admin', '_blank')),
-    item('logout', 'Выйти', guard(async () => { await api('/logout', { method: 'POST' }); leave(); }), 'danger'),
-  ]);
+function showMenu() {
+  const close = () => { back.classList.add('out'); setTimeout(() => back.remove(), 200); };
+  const row = (ic, label, fn, cls, extra) => h('button.item', { class: cls, onclick: () => { close(); fn(); } }, h('span.tile', icon(ic, 18)), label, extra && h('small', extra));
+  const back = h('div.drawer-back', { onclick: e => { if (e.target === back) close(); } },
+    h('div.drawer',
+      h('div.drawer-head',
+        h('div.drawer-top', avatar(S.me, 68), h('button.ib', { onclick: close, 'aria-label': 'Закрыть' }, icon('close'))),
+        h('b', S.me.name, badges(S.me)), h('small', '@' + S.me.username),
+        h('button.nexid', { onclick: () => navigator.clipboard.writeText(S.me.nexId).then(() => toast('NEX ID скопирован')) }, h('b', S.me.nexId), icon('copy', 14))),
+      h('nav',
+        row('user', 'Мой профиль', editProfile),
+        row('users', 'Друзья', showFriends),
+        row('bookmark', 'Избранное', openSaved),
+        row('plus', 'Новая группа', () => createChat('group')),
+        row('channel', 'Новый канал', () => createChat('channel')),
+        h('hr'),
+        row('diamond', 'NEXORA Premium', showPremium, 'gold', S.me.premium ? 'активен' : ''),
+        row('star', 'NEX Stars и подарки', showStars, '', String(S.me.stars)),
+        h('hr'),
+        row('sound', 'Звуки', showSounds),
+        row('bell', 'Уведомления', askNotifications),
+        row('install', 'Установить приложение', install),
+        S.me.admin && row('shield', 'Админ-панель', () => window.open('/admin', '_blank')),
+        row('logout', 'Выйти', guard(async () => { await api('/logout', { method: 'POST' }); leave(); }), 'danger'))));
+  $('#layers').append(back);
 }
+const openSaved = guard(async () => { const { id } = await api('/chats/direct/' + S.me.id, { method: 'POST' }); await loadChats(); openChat(id); });
 async function askNotifications() {
   if (!window.Notification) return toast('Браузер не поддерживает уведомления. На iPhone сначала добавьте сайт на экран «Домой».');
   const p = await Notification.requestPermission();
@@ -751,7 +798,7 @@ const editProfile = guard(async () => {
     h('h4', 'Анимация профиля'), chooser('effect', [['', 'Нет'], ['aurora', 'Аврора'], ['orbit', 'Орбита'], ['pulse', 'Пульс']]),
     me.premium && h('p.muted', `Premium до ${new Date(me.premiumUntil).toLocaleString('ru')}`),
     giftShelf(gifts),
-    !me.demo && h('details', h('summary', 'Сменить пароль'), oldP, newP, h('button.btn.ghost', { onclick: guard(async () => {
+    h('details', h('summary', 'Сменить пароль'), oldP, newP, h('button.btn.ghost', { onclick: guard(async () => {
       await api('/password', { method: 'POST', body: { old: oldP.value, password: newP.value } }); oldP.value = newP.value = ''; toast('Пароль изменён');
     }) }, 'Изменить')),
   ]);
@@ -788,7 +835,7 @@ function showPremium() {
   modal('NEXORA Premium', [
     h('div.premium-hero', h('img', { src: '/icons/logo.png', alt: '' }), h('h2', 'Premium'), S.me.premium && h('p', `Активен до ${new Date(S.me.premiumUntil).toLocaleDateString('ru')}`)),
     h('ul.perks', [['👑', 'Эксклюзивные значки рядом с именем'], ['🌌', 'Анимации профиля и анимированный GIF-аватар'], ['💜', '8 дополнительных реакций'],
-      ['📦', 'Файлы до 50 МБ вместо 10'], ['📌', '20 закреплённых чатов вместо 5'], ['✍️', 'Описание до 200 символов, до 50 своих групп и каналов']].map(([e, t]) => h('li', h('span', e), t))),
+      ['📦', 'Файлы до 50 МБ вместо 20'], ['📌', '20 закреплённых чатов вместо 5'], ['✍️', 'Описание до 200 символов, до 50 своих групп и каналов']].map(([e, t]) => h('li', h('span', e), t))),
     chips,
     h('button.btn.shine', { onclick: () => requestFlow('premium', days) }, 'Получить Premium'),
     h('small.muted', 'Оплата и выдача — через администратора. Запрос ждёт ответа 2 минуты.'),

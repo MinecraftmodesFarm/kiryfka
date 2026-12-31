@@ -17,7 +17,8 @@ export function h(tag, props, ...kids) {
 }
 
 const P = {
-  menu: 'M4 7h16M4 12h16M4 17h16', back: 'M15 5l-7 7 7 7', close: 'M6 6l12 12M18 6L6 18', search: 'M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4',
+  menu: 'M4 7h16M4 12h16M4 17h16', down: 'M6 9l6 6 6-6', chat: 'M4 5h16v11H9l-5 4z', eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 100 6 3 3 0 000-6z',
+  lock: 'M6 11h12v9H6zM9 11V8a3 3 0 016 0v3', at: 'M12 8a4 4 0 100 8 4 4 0 000-8zM16 12v2a3 3 0 006 0v-2a10 10 0 10-4 8', back: 'M15 5l-7 7 7 7', close: 'M6 6l12 12M18 6L6 18', search: 'M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4',
   send: 'M4 12l16-8-6 16-3-6z', clip: 'M20 11l-8 8a5 5 0 01-7-7l9-9a3.5 3.5 0 015 5l-9 9a2 2 0 01-3-3l8-8',
   mic: 'M12 3a3 3 0 013 3v5a3 3 0 01-6 0V6a3 3 0 013-3zM5 11a7 7 0 0014 0M12 18v3', micOff: 'M4 4l16 16M9 9v2a3 3 0 005 2M15 10V6a3 3 0 00-6-1M5 11a7 7 0 0011 5.700M12 18v3',
   phone: 'M5 4h4l2 5-2.500 1.500a11 11 0 005 5L15 13l5 2v4a2 2 0 01-2 2A16 16 0 013 6a2 2 0 012-2z',
@@ -58,7 +59,6 @@ export function badges(u) {
   return [
     u.admin && h('span.badge.hammer', { title: 'Администратор NEXORA' }, svg(HAMMER)),
     u.premium && h('span.badge.prem', { title: 'NEXORA Premium' }, BADGE[u.badge]?.[0] || '✦'),
-    u.bot && h('span.badge.bot', 'бот'),
   ];
 }
 const hue = s => [...String(s)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
@@ -119,7 +119,7 @@ export const day = d => {
 };
 export const size = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' МБ' : Math.max(1, Math.round(n / 1024)) + ' КБ';
 export const dur = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-export const lastSeen = u => u.bot ? 'бот' : u.online ? 'в сети' : u.lastSeen ? `был(а) ${day(u.lastSeen).toLowerCase()} в ${time(u.lastSeen)}` : 'не в сети';
+export const lastSeen = u => u.online ? 'в сети' : u.lastSeen ? `был(а) ${day(u.lastSeen).toLowerCase()} в ${time(u.lastSeen)}` : 'не в сети';
 export function linkify(text) {
   return text.split(/(https?:\/\/[^\s]+)/g).map((p, i) => i % 2 ? h('a', { href: p, target: '_blank', rel: 'noopener noreferrer' }, p) : p);
 }

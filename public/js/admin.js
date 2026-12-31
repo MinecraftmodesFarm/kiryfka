@@ -47,7 +47,7 @@ const VIEWS = {
     const s = await api('/admin/stats');
     if (s.pending > lastPending) toast('Ожидает запросов: ' + s.pending);
     lastPending = s.pending;
-    return [h('div.stats', [['Сейчас онлайн', s.online], ['Аккаунтов', s.users], ['Premium', s.premium], ['Заблокировано', s.banned], ['Сообщений', s.messages], ['Запросов ждут', s.pending], ['Открытых жалоб', s.reports], ['Демо-гостей', s.demos]]
+    return [h('div.stats', [['Сейчас онлайн', s.online], ['Аккаунтов', s.users], ['Premium', s.premium], ['Заблокировано', s.banned], ['Сообщений', s.messages], ['Запросов ждут', s.pending], ['Открытых жалоб', s.reports]]
       .map(([t, v]) => h('div.stat', h('b', String(v)), h('span', t)))),
       !s.persistent && h('p.line', { style: 'margin-top:12px' }, '⚠️ Используется временная база: после перезапуска сервера данные пропадут. Добавьте переменную DATABASE_URL (см. README).')];
   },
@@ -58,8 +58,7 @@ const VIEWS = {
       const users = await api('/admin/users?q=' + encodeURIComponent(query));
       list.replaceChildren(...users.map(u => h('div.line',
         h('div.grow', h('b', u.name, ' ', u.role === 'admin' && '🔨'), h('small', `@${u.username} · ${u.nexId} · ID ${u.id}`)),
-        u.online && h('span.pill.on', 'онлайн'), u.premiumUntil && h('span.pill.prem', 'Premium'), u.demo && h('span.pill', 'демо'),
-        u.status !== 'active' && h('span.pill', { class: u.status }, u.status === 'banned' ? 'бан' : 'заморожен'),
+        u.online && h('span.pill.on', 'онлайн'), u.premiumUntil && h('span.pill.prem', 'Premium'), u.status !== 'active' && h('span.pill', { class: u.status }, u.status === 'banned' ? 'бан' : 'заморожен'),
         h('span.pill', `★ ${u.stars}`), h('button.btn.sm', { onclick: () => profile(u.id, load) }, 'Открыть'))));
       if (!users.length) list.replaceChildren(h('p.muted', 'Никого не найдено'));
     });

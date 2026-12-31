@@ -18,7 +18,7 @@ export const GIFTS = [
   { type: 'crown',   name: 'Корона NEXORA',   rarity: 'legendary', price: 2500, supply: 100 },
 ];
 export const LIMITS = {
-  free:    { file: 10 * 1024 * 1024, bio: 70,  pins: 5,  groups: 10 },
+  free:    { file: 20 * 1024 * 1024, bio: 70,  pins: 5,  groups: 10 },
   premium: { file: 50 * 1024 * 1024, bio: 200, pins: 20, groups: 50 },
 };
 
@@ -65,10 +65,10 @@ export function publicUser(u, viewerId) {
   return {
     id: u.id, nexId: u.nex_id, username: u.username, name: u.display_name, bio: u.bio, avatar: u.avatar,
     admin: u.role === 'admin', premium: isPremium(u), badge: isPremium(u) ? u.badge : '',
-    effect: isPremium(u) ? u.effect : '', bot: u.is_bot,
-    online: u.is_bot || online.has(u.id), lastSeen: u.last_seen,
+    effect: isPremium(u) ? u.effect : '', 
+    online: online.has(u.id), lastSeen: u.last_seen,
     ...(viewerId === u.id ? {
-      stars: u.stars, premiumUntil: u.premium_until, demo: u.demo,
+      stars: u.stars, premiumUntil: u.premium_until, 
       frozen: u.status === 'frozen', limits: limits(u),
     } : {}),
   };
@@ -80,7 +80,7 @@ export async function pushMe(userId) {
 }
 
 export async function membership(chatId, userId) {
-  const m = await one(`SELECT m.*, c.type, c.title, c.demo_owner FROM members m JOIN chats c ON c.id=m.chat_id
+  const m = await one(`SELECT m.*, c.type, c.title FROM members m JOIN chats c ON c.id=m.chat_id
     WHERE m.chat_id=$1 AND m.user_id=$2`, [Number(chatId) || 0, userId]);
   if (!m) fail(404, 'Чат не найден');
   return m;
