@@ -1,0 +1,3 @@
+Звуки в этой папке взяты из Android Open Source Project (platform/frameworks/base, data/sounds),
+лицензия Apache License 2.0: https://www.apache.org/licenses/LICENSE-2.0
+Изменения: переконвертированы из OGG в MP3.

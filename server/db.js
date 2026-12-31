@@ -62,6 +62,36 @@ CREATE TABLE IF NOT EXISTS reports(
 CREATE TABLE IF NOT EXISTS audit(
   id serial PRIMARY KEY, admin text NOT NULL, action text NOT NULL, target text NOT NULL DEFAULT '',
   details text NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT now());
+ALTER TABLE users ADD COLUMN IF NOT EXISTS login text;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS number text;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS emoji text NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS name_color int NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS verified boolean NOT NULL DEFAULT false;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS privacy_seen text NOT NULL DEFAULT 'everyone';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS privacy_msg text NOT NULL DEFAULT 'everyone';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS privacy_calls text NOT NULL DEFAULT 'friends';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS hide_read boolean NOT NULL DEFAULT false;
+UPDATE users SET login=username WHERE login IS NULL;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS ua text NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE members ADD COLUMN IF NOT EXISTS archived boolean NOT NULL DEFAULT false;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS silent boolean NOT NULL DEFAULT false;
+ALTER TABLE gifts ADD COLUMN IF NOT EXISTS attrs text NOT NULL DEFAULT '{}';
+ALTER TABLE gifts ADD COLUMN IF NOT EXISTS pinned boolean NOT NULL DEFAULT false;
+ALTER TABLE reactions DROP CONSTRAINT IF EXISTS reactions_pkey;
+ALTER TABLE reactions ADD CONSTRAINT reactions_pkey PRIMARY KEY(message_id,user_id,emoji);
+CREATE TABLE IF NOT EXISTS assets(
+  id serial PRIMARY KEY, kind text NOT NULL, value text NOT NULL,
+  owner_id int NOT NULL REFERENCES users(id) ON DELETE CASCADE, UNIQUE(kind,value));
+CREATE TABLE IF NOT EXISTS blocks(
+  a int NOT NULL REFERENCES users(id) ON DELETE CASCADE, b int NOT NULL REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(a,b));
+CREATE TABLE IF NOT EXISTS scheduled(
+  id serial PRIMARY KEY, user_id int NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  chat_id int NOT NULL REFERENCES chats(id) ON DELETE CASCADE, text text NOT NULL, send_at timestamptz NOT NULL);
+CREATE TABLE IF NOT EXISTS votes(
+  message_id bigint NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  user_id int NOT NULL REFERENCES users(id) ON DELETE CASCADE, option int NOT NULL, PRIMARY KEY(message_id,user_id));
+CREATE TABLE IF NOT EXISTS app_settings(key text PRIMARY KEY, value text NOT NULL);
 `;
 
 export let persistent = false;

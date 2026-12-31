@@ -1,4 +1,5 @@
 import express from 'express';
+import { usernameTaken } from './extras.js';
 import { saveUpload } from './files.js';
 import bcrypt from 'bcryptjs';
 import { q, one } from './db.js';
@@ -28,44 +29,64 @@ const active = fn => user(async (req, res) => {
 // ---------- авторизация ----------
 api.post('/register', auth(async (req, res) => {
   C.rateLimit('reg:' + req.ip, 10, 3600e3);
+  if ((await one("SELECT value FROM app_settings WHERE key='registration'"))?.value === 'closed') fail(403, 'Регистрация временно закрыта');
   const username = str(req.body.username, 24, 3).toLowerCase();
   if (!/^[a-z0-9_]+$/.test(username)) fail(400, 'Логин: латиница, цифры и _');
-  if (['admin', 'nexora', 'support', (process.env.ADMIN_LOGIN || 'hytern').toLowerCase()].includes(username)) fail(409, 'Логин занят');
   const password = req.body.password;
   if (typeof password !== 'string' || password.length < 8 || password.length > 72) fail(400, 'Пароль: от 8 до 72 символов');
-  if (await one('SELECT 1 FROM users WHERE username=$1', [username])) fail(409, 'Логин занят');
+  if (await usernameTaken(username)) fail(409, 'Логин занят');
+  const have = await canAddAccount(req);
   const name = str(req.body.name || username, 40, 1);
-  const u = await one('INSERT INTO users(nex_id,username,display_name,pass_hash) VALUES($1,$2,$3,$4) RETURNING *',
+  const u = await one('INSERT INTO users(nex_id,username,login,display_name,pass_hash) VALUES($1,$2,$2,$3,$4) RETURNING *',
     [C.newNexId(), username, name, await bcrypt.hash(password, 10)]);
   await C.directChat(u.id, u.id);
-  await C.createSession(res, u.id, 'user');
+  await C.createSession(res, u.id, 'user', have);
   return C.publicUser(u, u.id);
 }));
+async function canAddAccount(req, userId) {
+  const have = await C.accounts(req.headers.cookie);
+  const max = have.some(a => C.isPremium(a.user)) ? C.LIMITS.premium.accounts : C.LIMITS.free.accounts;
+  if (have.length >= max && !have.some(a => a.user.id === userId)) fail(403, `На одном устройстве можно ${max} аккаунта(ов). В Premium — до 6.`);
+  return have;
+}
 
 async function checkPassword(req) {
   C.rateLimit('login:' + req.ip, 30, 600e3);
   const username = String(req.body.username || '').trim().toLowerCase();
   C.rateLimit('login-u:' + username, 15, 600e3);
-  const u = await one('SELECT * FROM users WHERE username=$1', [username]);
-  if (!u || !(await bcrypt.compare(String(req.body.password || ''), u.pass_hash))) fail(401, 'Неверный логин или пароль');
+  // войти можно по логину регистрации или по текущему юзернейму
+  let u = null;
+  for (const c of await q('SELECT * FROM users WHERE login=$1 OR username=$1', [username]))
+    if (await bcrypt.compare(String(req.body.password || ''), c.pass_hash)) { u = c; break; }
+  if (!u) fail(401, 'Неверный логин или пароль');
   if (u.status === 'banned') fail(403, 'Аккаунт заблокирован администратором');
   return u;
 }
 api.post('/login', auth(async (req, res) => {
   const u = await checkPassword(req);
-  await C.createSession(res, u.id, 'user');
+  await C.createSession(res, u.id, 'user', await canAddAccount(req, u.id));
   return C.publicUser(u, u.id);
 }));
 api.post('/logout', auth(async (req, res) => {
+  const rest = (await C.accounts(req.headers.cookie)).filter(a => a.token !== C.cookies(req.headers.cookie).nx);
   await C.dropSession(req.headers.cookie);
-  res.clearCookie('nx');
+  C.setAccounts(res, rest.map(a => a.token), rest[0]?.token);
+  return { switched: !!rest.length };
+}));
+api.get('/accounts', auth(async req => (await C.accounts(req.headers.cookie)).map(a => ({
+  ...C.publicUser(a.user), current: a.token === C.cookies(req.headers.cookie).nx,
+}))));
+api.post('/accounts/switch', auth(async (req, res) => {
+  const list = await C.accounts(req.headers.cookie);
+  const next = list.find(a => a.user.id === int(req.body.id)) || fail(404, 'Войдите в этот аккаунт заново');
+  C.setAccounts(res, list.map(a => a.token), next.token);
 }));
 
 // ---------- профиль ----------
 api.get('/me', user(async req => ({
   me: C.publicUser(req.user, req.user.id),
   config: {
-    reactions: C.REACTIONS, premiumReactions: C.PREMIUM_REACTIONS, gifts: C.GIFTS, premiumDays: C.PREMIUM_DAYS,
+    reactions: C.REACTIONS, premiumReactions: C.PREMIUM_REACTIONS, statusEmoji: C.STATUS_EMOJI, traits: C.TRAITS, gifts: C.GIFTS, premiumDays: C.PREMIUM_DAYS,
     starPacks: C.STAR_PACKS, limits: C.LIMITS, iceServers: iceServers(),
   },
 })));
@@ -88,13 +109,18 @@ api.patch('/me', active(async req => {
       avatar = f.id;
     }
   }
-  let badge = u.badge, effect = u.effect;
+  let badge = u.badge, effect = u.effect, emoji = u.emoji, color = u.name_color;
+  if (b.emoji !== undefined || b.nameColor !== undefined) {
+    if (!C.isPremium(u)) fail(403, 'Доступно в Premium');
+    if (b.emoji !== undefined) emoji = C.STATUS_EMOJI.includes(b.emoji) ? b.emoji : fail(400, 'Нет такого статуса');
+    if (b.nameColor !== undefined) color = int(b.nameColor) < C.NAME_COLORS ? int(b.nameColor) : fail(400, 'Нет такого цвета');
+  }
   if (b.badge !== undefined || b.effect !== undefined) {
     if (!C.isPremium(u)) fail(403, 'Доступно в Premium');
     if (b.badge !== undefined) badge = C.BADGES.includes(b.badge) ? b.badge : fail(400, 'Нет такого значка');
     if (b.effect !== undefined) effect = C.EFFECTS.includes(b.effect) ? b.effect : fail(400, 'Нет такого эффекта');
   }
-  await q('UPDATE users SET display_name=$1,bio=$2,avatar=$3,badge=$4,effect=$5 WHERE id=$6', [name, bio, avatar, badge, effect, u.id]);
+  await q('UPDATE users SET display_name=$1,bio=$2,avatar=$3,badge=$4,effect=$5,emoji=$7,name_color=$8 WHERE id=$6', [name, bio, avatar, badge, effect, u.id, emoji, color]);
   await C.pushMe(u.id);
 }));
 api.post('/password', active(async req => {
@@ -114,8 +140,9 @@ api.post('/upload', active(async req => {
 api.get('/users/search', user(async req => {
   const s = String(req.query.q || '').trim().replace(/^@/, '').slice(0, 30);
   if (s.length < 2) return [];
-  const rows = await q(`SELECT * FROM users WHERE (strpos(username,lower($1))>0 OR upper(nex_id)=upper($1) OR strpos(lower(display_name),lower($1))>0)
-    AND id<>$2 AND status<>'banned' LIMIT 40`, [s, req.user.id]);
+  const digits = s.replace(/[\s()-]/g, '');
+  const rows = await q(`SELECT * FROM users WHERE (strpos(username,lower($1))>0 OR upper(nex_id)=upper($1) OR strpos(lower(display_name),lower($1))>0 OR number=$3)
+    AND id<>$2 AND status<>'banned' LIMIT 40`, [s, req.user.id, digits.startsWith('+888') ? digits : '']);
   return rows.slice(0, 20).map(r => C.publicUser(r));
 }));
 async function reachable(req, id) {
@@ -126,12 +153,14 @@ async function reachable(req, id) {
 api.get('/users/:id', user(async req => {
   const other = int(req.params.id) === req.user.id ? req.user : await reachable(req, req.params.id);
   const gifts = await q(`SELECT g.*, u.display_name AS from_name FROM gifts g LEFT JOIN users u ON u.id=g.sender_id
-    WHERE owner_id=$1 ORDER BY g.id DESC LIMIT 100`, [other.id]);
+    WHERE owner_id=$1 ORDER BY g.pinned DESC, g.id DESC LIMIT 200`, [other.id]);
   const rel = await one('SELECT * FROM friends WHERE (a=$1 AND b=$2) OR (a=$2 AND b=$1)', [req.user.id, other.id]);
+  const blocked = !!await one('SELECT 1 FROM blocks WHERE a=$1 AND b=$2', [req.user.id, other.id]);
   return {
+    blocked,
     user: C.publicUser(other, req.user.id),
     relation: !rel ? 'none' : rel.status === 'accepted' ? 'friends' : rel.a === req.user.id ? 'outgoing' : 'incoming',
-    gifts: gifts.map(g => ({ id: g.id, type: g.type, serial: g.serial, from: g.from_name, note: g.note, at: g.created_at })),
+    gifts: gifts.map(g => ({ id: g.id, type: g.type, serial: g.serial, from: g.from_name, note: g.note, at: g.created_at, attrs: JSON.parse(g.attrs || '{}'), pinned: g.pinned })),
   };
 }));
 api.get('/friends', user(async req => {
@@ -143,6 +172,7 @@ api.post('/friends/:id', active(async req => {
   C.rateLimit('fr:' + req.user.id, 40, 600e3);
   const other = await reachable(req, req.params.id), me = req.user.id;
   if (other.id === me) fail(400, 'Это вы');
+  if (await C.isBlocked(me, other.id)) fail(403, 'Пользователь в чёрном списке');
   const rel = await one('SELECT * FROM friends WHERE (a=$1 AND b=$2) OR (a=$2 AND b=$1)', [me, other.id]);
   if (!rel) await q('INSERT INTO friends(a,b,status) VALUES($1,$2,$3)', [me, other.id, 'pending']);
   else if (rel.b === me) await q("UPDATE friends SET status='accepted' WHERE a=$1 AND b=$2", [other.id, me]);
@@ -156,14 +186,14 @@ api.delete('/friends/:id', user(async req => {
 
 // ---------- чаты ----------
 async function chatList(userId) {
-  const rows = await q(`SELECT c.*, m.role, m.last_read, m.muted, m.pinned,
+  const rows = await q(`SELECT c.*, m.role, m.last_read, m.muted, m.pinned, m.archived,
       (SELECT count(*)::int FROM members x WHERE x.chat_id=c.id) AS count,
       (SELECT count(*)::int FROM messages x WHERE x.chat_id=c.id AND x.id>m.last_read AND x.deleted=false AND x.sender_id IS DISTINCT FROM $1) AS unread,
       (SELECT max(id) FROM messages x WHERE x.chat_id=c.id AND x.deleted=false) AS last_id
     FROM members m JOIN chats c ON c.id=m.chat_id WHERE m.user_id=$1`, [userId]);
   if (!rows.length) return [];
   const last = await C.hydrate(await q('SELECT * FROM messages WHERE id = ANY($1::bigint[])', [rows.map(r => Number(r.last_id || 0))]));
-  const peers = await q(`SELECT u.*, m.chat_id, m.last_read AS peer_read FROM members m JOIN users u ON u.id=m.user_id
+  const peers = await q(`SELECT u.*, m.chat_id, CASE WHEN u.hide_read AND u.premium_until>now() THEN 0 ELSE m.last_read END AS peer_read FROM members m JOIN users u ON u.id=m.user_id
     WHERE m.user_id<>$1 AND m.chat_id = ANY($2::int[])`, [userId, rows.map(r => r.id)]);
   return rows.map(c => {
     const p = c.type === 'direct' ? peers.find(x => x.chat_id === c.id) : null;
@@ -172,7 +202,7 @@ async function chatList(userId) {
       id: c.id, type: c.type, about: c.about, handle: c.handle, role: c.role, count: c.count,
       title: c.type === 'direct' ? (p?.display_name || 'Удалённый аккаунт') : c.title,
       peer: c.type === 'direct' ? C.publicUser(p) : null,
-      unread: c.unread, muted: c.muted, pinned: c.pinned,
+      unread: c.unread, muted: c.muted, pinned: c.pinned, archived: c.archived,
       readUpTo: c.type === 'channel' ? 0 : Math.max(0, ...others.map(x => Number(x.peer_read))),
       last: last.find(l => l.chatId === c.id) || null, createdAt: c.created_at,
     };
@@ -238,6 +268,7 @@ api.delete('/chats/:id/members/:uid', user(async req => {
 }));
 api.patch('/chats/:id/prefs', user(async req => {
   const m = await C.membership(req.params.id, req.user.id);
+  if (typeof req.body.archived === 'boolean') await q('UPDATE members SET archived=$1 WHERE chat_id=$2 AND user_id=$3', [req.body.archived, m.chat_id, req.user.id]);
   if (typeof req.body.muted === 'boolean') await q('UPDATE members SET muted=$1 WHERE chat_id=$2 AND user_id=$3', [req.body.muted, m.chat_id, req.user.id]);
   if (typeof req.body.pinned === 'boolean') {
     if (req.body.pinned) {
@@ -284,11 +315,7 @@ api.get('/search', user(async req => {
 }));
 async function canPost(req, chatId) {
   const m = await C.membership(chatId, req.user.id);
-  if (m.type === 'channel' && !manager(m)) fail(403, 'Писать в канал могут только администраторы');
-  if (m.type === 'direct') {
-    const peer = await one('SELECT u.status FROM members m JOIN users u ON u.id=m.user_id WHERE m.chat_id=$1 AND m.user_id<>$2', [m.chat_id, req.user.id]);
-    if (!peer) fail(403, 'Аккаунт собеседника удалён');
-  }
+  await C.assertCanPost(m, req.user);
   return m;
 }
 api.post('/chats/:id/messages', active(async req => {
@@ -306,7 +333,7 @@ api.post('/chats/:id/messages', active(async req => {
   } else if (!text) fail(400, 'Пустое сообщение');
   let replyTo = null;
   if (b.replyTo) replyTo = (await one('SELECT id FROM messages WHERE id=$1 AND chat_id=$2', [int(b.replyTo), m.chat_id]))?.id ?? null;
-  const msg = await C.addMessage(m.chat_id, req.user.id, { type, text, fileId, replyTo, meta });
+  const msg = await C.addMessage(m.chat_id, req.user.id, { type, text, fileId, replyTo, meta, silent: b.silent === true });
   return msg;
 }));
 async function ownMessage(req) {
@@ -317,7 +344,7 @@ async function ownMessage(req) {
 }
 api.patch('/messages/:id', active(async req => {
   const { row } = await ownMessage(req);
-  if (row.sender_id !== req.user.id || ['gift', 'call', 'system'].includes(row.type)) fail(403, 'Нельзя редактировать');
+  if (row.sender_id !== req.user.id || ['gift', 'call', 'system', 'poll'].includes(row.type)) fail(403, 'Нельзя редактировать');
   await canPost(req, row.chat_id);
   const text = str(req.body.text, 4000, row.file_id ? 0 : 1);
   await C.broadcastMessage(await one('UPDATE messages SET text=$1, edited_at=now() WHERE id=$2 RETURNING *', [text, row.id]), 'msg:update');
@@ -335,9 +362,14 @@ api.post('/messages/:id/react', active(async req => {
   const base = C.REACTIONS.includes(emoji), prem = C.PREMIUM_REACTIONS.includes(emoji);
   if (!base && !prem) fail(400, 'Нет такой реакции');
   if (prem && !C.isPremium(req.user)) fail(403, 'Эта реакция — в Premium');
-  const cur = await one('SELECT emoji FROM reactions WHERE message_id=$1 AND user_id=$2', [row.id, req.user.id]);
-  await q('DELETE FROM reactions WHERE message_id=$1 AND user_id=$2', [row.id, req.user.id]);
-  if (cur?.emoji !== emoji) await q('INSERT INTO reactions VALUES($1,$2,$3)', [row.id, req.user.id, emoji]);
+  const mine = await q('SELECT emoji FROM reactions WHERE message_id=$1 AND user_id=$2', [row.id, req.user.id]);
+  if (mine.some(r => r.emoji === emoji)) await q('DELETE FROM reactions WHERE message_id=$1 AND user_id=$2 AND emoji=$3', [row.id, req.user.id, emoji]);
+  else {
+    // сверх лимита (1, в Premium 3) самая лишняя реакция заменяется
+    for (const extra of mine.slice(0, Math.max(0, mine.length - C.limits(req.user).reactions + 1)))
+      await q('DELETE FROM reactions WHERE message_id=$1 AND user_id=$2 AND emoji=$3', [row.id, req.user.id, extra.emoji]);
+    await q('INSERT INTO reactions VALUES($1,$2,$3) ON CONFLICT DO NOTHING', [row.id, req.user.id, emoji]);
+  }
   await C.broadcastMessage(row, 'msg:update');
 }));
 api.post('/messages/:id/pin', active(async req => {
@@ -348,7 +380,7 @@ api.post('/messages/:id/pin', active(async req => {
 }));
 api.post('/messages/:id/forward', active(async req => {
   const { row } = await ownMessage(req);
-  if (['gift', 'call', 'system'].includes(row.type)) fail(400, 'Это сообщение нельзя переслать');
+  if (['gift', 'call', 'system', 'poll'].includes(row.type)) fail(400, 'Это сообщение нельзя переслать');
   const target = await canPost(req, int(req.body.chatId));
   const sender = await C.userById(row.sender_id);
   await C.addMessage(target.chat_id, req.user.id, {
@@ -383,9 +415,10 @@ api.post('/gifts/send', active(async req => {
   await q('INSERT INTO gift_stock(type) VALUES($1) ON CONFLICT DO NOTHING', [gift.type]);
   const stock = await one('UPDATE gift_stock SET minted=minted+1 WHERE type=$1 AND minted<$2 RETURNING minted', [gift.type, gift.supply]);
   if (!stock) { await C.addStars(req.user.id, gift.price, 'Возврат: тираж закончился'); fail(409, 'Тираж этого подарка закончился'); }
-  await q('INSERT INTO gifts(type,serial,owner_id,sender_id,note) VALUES($1,$2,$3,$4,$5)', [gift.type, stock.minted, to.id, req.user.id, note]);
+  const attrs = C.rollTraits();
+  await q('INSERT INTO gifts(type,serial,owner_id,sender_id,note,attrs) VALUES($1,$2,$3,$4,$5,$6)', [gift.type, stock.minted, to.id, req.user.id, note, JSON.stringify(attrs)]);
   const chat = await C.directChat(req.user.id, to.id);
-  await C.addMessage(chat, req.user.id, { type: 'gift', text: note, meta: { gift: gift.type, serial: stock.minted } });
+  await C.addMessage(chat, req.user.id, { type: 'gift', text: note, meta: { gift: gift.type, serial: stock.minted, attrs } });
   return { chatId: chat };
 }));
 

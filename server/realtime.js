@@ -50,7 +50,8 @@ export function attachRealtime(io) {
       if (id <= Number(m.last_read)) return;
       await q('UPDATE members SET last_read=$1 WHERE chat_id=$2 AND user_id=$3', [id, m.chat_id, me]);
       C.emit(me, 'read:self', { chatId: m.chat_id, upTo: id });
-      if (m.type !== 'channel') C.emit((await C.memberIds(m.chat_id)).filter(x => x !== me), 'read', { chatId: m.chat_id, userId: me, upTo: id });
+      const u = await C.userById(me);
+      if (m.type !== 'channel' && !(u.hide_read && C.isPremium(u))) C.emit((await C.memberIds(m.chat_id)).filter(x => x !== me), 'read', { chatId: m.chat_id, userId: me, upTo: id });
     });
 
     on('call:invite', async ({ to, video }, ack) => {
@@ -59,8 +60,8 @@ export function attachRealtime(io) {
       if (!u || u.status !== 'active') C.fail(403, 'Звонки недоступны');
       if (!peer || peer.id === me || peer.status === 'banned') C.fail(404, 'Пользователь не найден');
       // звонить можно тем, с кем уже есть личный чат с перепиской, или друзьям
-      const friend = await one("SELECT 1 FROM friends WHERE status='accepted' AND ((a=$1 AND b=$2) OR (a=$2 AND b=$1))", [me, peer.id]);
-      if (!friend) C.fail(403, 'Звонить можно только друзьям');
+      if (!await C.areFriends(me, peer.id)) C.fail(403, 'Звонить можно только друзьям');
+      if (peer.privacy_calls === 'nobody' || await C.isBlocked(me, peer.id)) C.fail(403, 'Пользователь не принимает звонки');
       if (!C.online.has(peer.id)) C.fail(409, 'Пользователь не в сети');
       if (busy(me) || busy(peer.id)) C.fail(409, 'Линия занята');
       const id = crypto.randomUUID();
@@ -99,10 +100,11 @@ export function attachRealtime(io) {
       C.online.delete(me);
       try {
         await q('UPDATE users SET last_seen=now() WHERE id=$1', [me]);
+        if ((await C.userById(me))?.privacy_seen === 'nobody') return;
         C.emit(await watchers(me), 'presence', { userId: me, online: false, lastSeen: new Date() });
       } catch (e) { console.error(e.message); }
     });
 
-    if (C.online.get(me) === 1) C.emit(await watchers(me), 'presence', { userId: me, online: true });
+    if (C.online.get(me) === 1 && (await C.userById(me))?.privacy_seen !== 'nobody') C.emit(await watchers(me), 'presence', { userId: me, online: true });
   });
 }

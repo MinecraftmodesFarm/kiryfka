@@ -6,20 +6,36 @@ export const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
 export const PREMIUM_REACTIONS = ['💜', '🚀', '💎', '👑', '🦄', '⚡', '🎉', '🤯'];
 export const BADGES = ['', 'crown', 'gem', 'bolt', 'comet', 'flame'];
 export const EFFECTS = ['', 'aurora', 'orbit', 'pulse'];
+export const STATUS_EMOJI = ['', '😎', '🔥', '💜', '🚀', '🎮', '🎧', '💼', '📚', '🌙', '🎄', '👑', '💎', '⚡', '🍀', '🐱'];
+export const NAME_COLORS = 8;
 export const PREMIUM_DAYS = [7, 30, 90, 365];
 export const STAR_PACKS = [100, 500, 1000, 5000];
 export const GIFTS = [
-  { type: 'spark',   name: 'Искра',           rarity: 'common',    price: 25,   supply: 10000 },
-  { type: 'cube',    name: 'Неокуб',          rarity: 'common',    price: 50,   supply: 8000 },
-  { type: 'planet',  name: 'Планета Некс',    rarity: 'rare',      price: 150,  supply: 3000 },
-  { type: 'crystal', name: 'Аметист',         rarity: 'rare',      price: 250,  supply: 2000 },
-  { type: 'jelly',   name: 'Звёздная медуза', rarity: 'epic',      price: 600,  supply: 700 },
-  { type: 'phoenix', name: 'Феникс',          rarity: 'epic',      price: 900,  supply: 500 },
-  { type: 'crown',   name: 'Корона NEXORA',   rarity: 'legendary', price: 2500, supply: 100 },
+  { type: 'coin',  name: 'Монета NEXORA',    rarity: 'common',    price: 25,   supply: 10000 },
+  { type: 'heart', name: 'Рубиновое сердце', rarity: 'common',    price: 50,   supply: 8000 },
+  { type: 'ring',  name: 'Перстень',         rarity: 'rare',      price: 150,  supply: 3000 },
+  { type: 'cup',   name: 'Кубок чемпиона',   rarity: 'rare',      price: 250,  supply: 2000 },
+  { type: 'globe', name: 'Снежный шар',      rarity: 'rare',      price: 400,  supply: 1500 },
+  { type: 'star',  name: 'Золотая звезда',   rarity: 'epic',      price: 600,  supply: 700 },
+  { type: 'gem',   name: 'Бриллиант',        rarity: 'epic',      price: 900,  supply: 500 },
+  { type: 'crown', name: 'Императорская корона', rarity: 'legendary', price: 2500, supply: 100 },
 ];
+// у каждого экземпляра свой набор характеристик; chance — в процентах
+export const TRAITS = {
+  metal: [['Золото', 45], ['Розовое золото', 30], ['Платина', 18], ['Чёрный хром', 7]],
+  stone: [['Аметист', 35], ['Сапфир', 25], ['Рубин', 20], ['Изумруд', 15], ['Бриллиант', 5]],
+  backdrop: [['Графит', 30], ['Полночь', 27], ['Бордо', 20], ['Изумрудная ночь', 15], ['Аврора', 8]],
+};
+export function rollTraits() {
+  return Object.fromEntries(Object.entries(TRAITS).map(([key, list]) => {
+    let n = crypto.randomInt(100), i = 0;
+    while (n >= list[i][1]) n -= list[i++][1];
+    return [key, i];
+  }));
+}
 export const LIMITS = {
-  free:    { file: 20 * 1024 * 1024, bio: 70,  pins: 5,  groups: 10 },
-  premium: { file: 50 * 1024 * 1024, bio: 200, pins: 20, groups: 50 },
+  free:    { file: 20 * 1024 * 1024, bio: 70,  pins: 5,  groups: 10, accounts: 3, reactions: 1 },
+  premium: { file: 50 * 1024 * 1024, bio: 200, pins: 20, groups: 50, accounts: 6, reactions: 3 },
 };
 
 export class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
@@ -30,13 +46,34 @@ export const limits = u => isPremium(u) ? LIMITS.premium : LIMITS.free;
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
 export const cookies = header => Object.fromEntries((header || '').split(';').map(c => c.trim().split('=')).filter(c => c[1]));
 
-export async function createSession(res, userId, kind) {
+const tokens = header => (cookies(header).nxs || '').split('.').filter(Boolean);
+const cookieOpts = (res, maxAge) => ({ httpOnly: true, sameSite: 'strict', secure: res.req.secure, maxAge, path: '/' });
+export const tokenHash = header => sha(cookies(header).nx || '');
+// список вошедших на этом устройстве аккаунтов
+export async function accounts(header) {
+  const list = [...new Set([...tokens(header), cookies(header).nx].filter(Boolean))].slice(-8);
+  if (!list.length) return [];
+  const rows = await q(`SELECT s.token_hash, u.* FROM sessions s JOIN users u ON u.id=s.user_id
+    WHERE s.token_hash = ANY($1::text[]) AND s.kind='user' AND s.expires_at>now() AND u.status<>'banned'`, [list.map(sha)]);
+  const out = [];
+  for (const token of list) {
+    const user = rows.find(r => r.token_hash === sha(token));
+    if (user && !out.some(a => a.user.id === user.id)) out.push({ token, user });
+  }
+  return out;
+}
+export function setAccounts(res, list, activeToken) {
+  if (!list.length) { res.clearCookie('nx'); res.clearCookie('nxs'); return; }
+  res.cookie('nx', activeToken, cookieOpts(res, 30 * 86400e3));
+  res.cookie('nxs', list.join('.'), cookieOpts(res, 30 * 86400e3));
+}
+export async function createSession(res, userId, kind, existing = []) {
   const token = crypto.randomBytes(32).toString('base64url');
   const maxAge = kind === 'admin' ? 8 * 3600e3 : 30 * 86400e3;
-  await q('INSERT INTO sessions VALUES($1,$2,$3,$4)', [sha(token), userId, kind, new Date(Date.now() + maxAge)]);
-  res.cookie(kind === 'admin' ? 'nxa' : 'nx', token, {
-    httpOnly: true, sameSite: 'strict', secure: res.req.secure, maxAge, path: '/',
-  });
+  await q('INSERT INTO sessions(token_hash,user_id,kind,expires_at,ua) VALUES($1,$2,$3,$4,$5)',
+    [sha(token), userId, kind, new Date(Date.now() + maxAge), String(res.req.get('user-agent') || '').slice(0, 200)]);
+  if (kind === 'admin') res.cookie('nxa', token, cookieOpts(res, maxAge));
+  else setAccounts(res, [...existing.filter(a => a.user.id !== userId).map(a => a.token), token], token);
 }
 export async function sessionUser(header, kind = 'user') {
   const token = cookies(header)[kind === 'admin' ? 'nxa' : 'nx'];
@@ -62,16 +99,36 @@ export const memberIds = async chatId => (await q('SELECT user_id FROM members W
 
 export function publicUser(u, viewerId) {
   if (!u) return { id: 0, name: 'Удалённый аккаунт', username: '', deleted: true };
+  const self = viewerId === u.id, hidden = u.privacy_seen === 'nobody' && !self, prem = isPremium(u);
   return {
     id: u.id, nexId: u.nex_id, username: u.username, name: u.display_name, bio: u.bio, avatar: u.avatar,
-    admin: u.role === 'admin', premium: isPremium(u), badge: isPremium(u) ? u.badge : '',
-    effect: isPremium(u) ? u.effect : '', 
-    online: online.has(u.id), lastSeen: u.last_seen,
-    ...(viewerId === u.id ? {
-      stars: u.stars, premiumUntil: u.premium_until, 
-      frozen: u.status === 'frozen', limits: limits(u),
+    number: u.number, verified: u.verified, admin: u.role === 'admin', premium: prem,
+    badge: prem ? u.badge : '', effect: prem ? u.effect : '', emoji: prem ? u.emoji : '', nameColor: prem ? u.name_color : 0,
+    online: !hidden && online.has(u.id), lastSeen: hidden ? null : u.last_seen, hiddenSeen: hidden,
+    ...(self ? {
+      stars: u.stars, premiumUntil: u.premium_until, frozen: u.status === 'frozen', limits: limits(u),
+      privacy: { seen: u.privacy_seen, messages: u.privacy_msg, calls: u.privacy_calls, hideRead: u.hide_read },
     } : {}),
   };
+}
+export const areFriends = async (a, b) => !!await one("SELECT 1 FROM friends WHERE status='accepted' AND ((a=$1 AND b=$2) OR (a=$2 AND b=$1))", [a, b]);
+export const isBlocked = async (a, b) => !!await one('SELECT 1 FROM blocks WHERE (a=$1 AND b=$2) OR (a=$2 AND b=$1)', [a, b]);
+export async function assertCanPost(m, u) {
+  if (m.type === 'channel' && !['owner', 'admin'].includes(m.role)) fail(403, 'Писать в канал могут только администраторы');
+  if (m.type !== 'direct') return;
+  const peer = await one('SELECT u.* FROM members m JOIN users u ON u.id=m.user_id WHERE m.chat_id=$1 AND m.user_id<>$2', [m.chat_id, u.id]);
+  if (!peer) fail(403, 'Аккаунт собеседника удалён');
+  if (await isBlocked(u.id, peer.id)) fail(403, 'Переписка недоступна: чёрный список');
+  if (peer.privacy_msg === 'friends' && u.role !== 'admin' && !await areFriends(u.id, peer.id)) fail(403, 'Пользователь принимает сообщения только от друзей');
+}
+export async function deleteUser(id) {
+  emit(id, 'logout', 'Аккаунт удалён');
+  const chats = (await q('SELECT chat_id FROM members WHERE user_id=$1', [id])).map(r => r.chat_id);
+  await q('DELETE FROM chats WHERE direct_key=$1', [`saved:${id}`]);
+  await q('DELETE FROM users WHERE id=$1', [id]);
+  await q('DELETE FROM files WHERE owner_id IS NULL AND NOT EXISTS(SELECT 1 FROM messages WHERE file_id=files.id)');
+  kick(id);
+  for (const c of chats) emit(await memberIds(c), 'chats');
 }
 export const userById = id => one('SELECT * FROM users WHERE id=$1', [id]);
 export async function pushMe(userId) {
@@ -95,6 +152,7 @@ export async function hydrate(rows) {
   const replyIds = rows.map(r => r.reply_to).filter(Boolean).map(Number);
   const replies = replyIds.length ? await q(`SELECT m.id,m.text,m.type,m.deleted,u.display_name FROM messages m
     LEFT JOIN users u ON u.id=m.sender_id WHERE m.id = ANY($1::bigint[])`, [replyIds]) : [];
+  const votes = rows.some(r => r.type === 'poll') ? await q('SELECT * FROM votes WHERE message_id = ANY($1::bigint[])', [ids]) : [];
   const senderIds = [...new Set(rows.map(r => r.sender_id).filter(Boolean))];
   const senders = senderIds.length ? await q('SELECT * FROM users WHERE id = ANY($1::int[])', [senderIds]) : [];
   return rows.map(r => {
@@ -106,6 +164,7 @@ export async function hydrate(rows) {
       reply: rp ? { id: Number(rp.id), name: rp.display_name || 'Удалённый', text: rp.deleted ? 'Сообщение удалено' : (rp.text || rp.type) } : null,
       forwardedFrom: r.forwarded_from, meta: r.meta ? JSON.parse(r.meta) : null,
       pinned: r.pinned, deleted: r.deleted, at: r.created_at, edited: !!r.edited_at,
+      silent: r.silent, votes: votes.filter(x => String(x.message_id) === String(r.id)).map(x => ({ userId: x.user_id, option: x.option })),
       reactions: reacts.filter(x => String(x.message_id) === String(r.id)).map(x => ({ userId: x.user_id, emoji: x.emoji })),
     };
   });
@@ -117,10 +176,10 @@ export async function broadcastMessage(row, event = 'msg:new') {
   return msg;
 }
 
-export async function addMessage(chatId, senderId, { type = 'text', text = '', fileId = null, replyTo = null, forwardedFrom = null, meta = null }) {
-  const row = await one(`INSERT INTO messages(chat_id,sender_id,type,text,file_id,reply_to,forwarded_from,meta)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-    [chatId, senderId, type, text, fileId, replyTo, forwardedFrom, meta ? JSON.stringify(meta) : null]);
+export async function addMessage(chatId, senderId, { type = 'text', text = '', fileId = null, replyTo = null, forwardedFrom = null, meta = null, silent = false }) {
+  const row = await one(`INSERT INTO messages(chat_id,sender_id,type,text,file_id,reply_to,forwarded_from,meta,silent)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+    [chatId, senderId, type, text, fileId, replyTo, forwardedFrom, meta ? JSON.stringify(meta) : null, silent]);
   if (senderId) await q('UPDATE members SET last_read=$1 WHERE chat_id=$2 AND user_id=$3', [row.id, chatId, senderId]);
   return broadcastMessage(row);
 }

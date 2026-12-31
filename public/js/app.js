@@ -1,6 +1,7 @@
-import { h, $, fill, icon, avatar, badges, BADGE_NAMES, api, toast, guard, modal, ask, time, day, size, dur, lastSeen, linkify } from './util.js';
+import { h, $, fill, icon, avatar, badges, BADGE_NAMES, api, toast, guard, modal, ask, time, day, size, dur, lastSeen, rich } from './util.js';
 import * as sound from './sounds.js';
-import { giftArt, giftCard, RARITY } from './gifts.js';
+import { giftArt, giftCard, showGift, backdrop, RARITY } from './gifts.js';
+import { showAssets, showSettings, showSounds, applyLook, fmtNumber } from './screens.js';
 import { initCalls, startCall, testCall, hangup } from './calls.js';
 
 const S = {
@@ -12,6 +13,11 @@ let installPrompt = null;
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); installPrompt = e; });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 
+const ctx = {
+  me: () => S.me, get config() { return S.config; }, get friends() { return S.friends; },
+  refreshMe: async () => { S.me = (await api('/me')).me; renderMe(); },
+  showPremium: () => showPremium(), testCall: () => testCall(false),
+};
 // ============ запуск и вход ============
 boot();
 async function boot() {
@@ -21,7 +27,7 @@ async function boot() {
 function offlineScreen(e) {
   $('#root').replaceChildren(h('div.auth', h('div.card', h('h2', 'Не удалось загрузить'), h('p.muted', e.message), h('button.btn', { onclick: () => location.reload() }, 'Повторить'))));
 }
-function authScreen() {
+function authScreen(adding) {
   let register = false;
   const name = h('input', { placeholder: 'Имя', maxLength: 40, autocomplete: 'name' });
   const login = h('input', { placeholder: 'Логин (a–z, 0–9, _)', required: true, autocomplete: 'username', autocapitalize: 'none', maxLength: 24 });
@@ -41,6 +47,7 @@ function authScreen() {
     submit.disabled = true;
     try {
       await api(path, { method: 'POST', body: { username: login.value, password: pass.value, name: name.value } });
+      if (adding) return location.reload();
       await enter();
     } catch (e) { err.textContent = e.message; }
     submit.disabled = false;
@@ -51,6 +58,7 @@ function authScreen() {
   nameField.classList.add('hidden');
   $('#root').replaceChildren(h('div.auth.login', h('div.blob.b1'), h('div.blob.b2'), h('div.blob.b3'),
     h('form.card', { onsubmit: e => { e.preventDefault(); go(register ? '/register' : '/login'); } },
+      adding && h('button.ib.auth-back', { type: 'button', title: 'Назад', onclick: () => location.reload() }, icon('back')),
       h('img.logo', { src: '/icons/logo.png', alt: 'NEXORA' }), h('h1', 'NEXORA'), h('p.muted', 'Без номера телефона. Только логин и пароль.'),
       h('div.seg', tabs), nameField, loginField, passField, err, submit,
       h('div.features', [['chat', 'Чаты и каналы'], ['video', 'Звонки'], ['gift', 'Подарки']].map(([i, t]) => h('span', icon(i, 15), t))))));
@@ -59,6 +67,7 @@ function authScreen() {
 async function enter() {
   const { me, config } = await api('/me');
   S.me = me; S.config = config; S.chat = null; S.query = ''; S.found = null;
+  applyLook(me.premium);
   buildShell();
   connect();
   await Promise.all([loadChats(), loadFriends()]);
@@ -137,7 +146,7 @@ function onMessage(m) {
   c.last = m;
   if (!mine && !(open && document.hasFocus())) c.unread++;
   sortChats(); renderList();
-  if (!mine && m.type !== 'system' && !c.muted) {
+  if (!mine && m.type !== 'system' && !c.muted && !m.silent) {
     if (open && document.hasFocus()) sound.play('message');
     else notify(c.title, (c.type === 'group' ? m.sender.name + ': ' : '') + preview(m), () => openChat(c.id));
   }
@@ -178,6 +187,7 @@ function buildShell() {
 }
 function renderMe() {
   if (!ui.meBox) return;
+  applyLook(S.me.premium);
   document.body.classList.toggle('premium', S.me.premium);
   ui.meBox.replaceChildren(
     h('button.me-user', { onclick: editProfile }, avatar(S.me, 38), h('div', h('b', S.me.name, badges(S.me)), h('small', S.me.frozen ? 'аккаунт заморожен' : S.me.nexId))),
@@ -200,8 +210,8 @@ const sortChats = () => S.chats.sort((a, b) => (b.pinned - a.pinned) || (+new Da
 
 function preview(m) {
   if (!m) return 'Нет сообщений';
-  if (m.text && m.type !== 'gift') return m.text;
-  return { image: '🖼 Фото', video: '🎬 Видео', file: '📎 ' + (m.file?.name || 'Файл'), voice: '🎙 Голосовое сообщение', gift: '🎁 Подарок',
+  if (m.text && m.type !== 'gift' && m.type !== 'poll') return m.text;
+  return { poll: '📊 ' + m.text, image: '🖼 Фото', video: '🎬 Видео', file: '📎 ' + (m.file?.name || 'Файл'), voice: '🎙 Голосовое сообщение', gift: '🎁 Подарок',
     call: m.meta?.missed ? '📞 Пропущенный звонок' : '📞 Звонок' }[m.type] || m.text;
 }
 const chatAvatar = (c, s) => c.type === 'direct' ? avatar(c.peer, s, { online: c.peer.online })
@@ -227,8 +237,10 @@ function renderList() {
   const total = S.chats.reduce((n, c) => n + (c.muted ? 0 : c.unread), 0);
   document.title = total ? `(${total}) NEXORA` : 'NEXORA';
   const q = S.query.toLowerCase();
-  const chats = S.chats.filter(c => (S.folder === 'all' || c.type === S.folder || (S.folder === 'direct' && c.type === 'saved')) && (!q || c.title.toLowerCase().includes(q)));
+  const chats = S.chats.filter(c => (q || !!c.archived === !!S.archive) && (S.folder === 'all' || c.type === S.folder || (S.folder === 'direct' && c.type === 'saved')) && (!q || c.title.toLowerCase().includes(q)));
   const out = chats.map(chatRow);
+  const archived = S.chats.filter(c => c.archived).length;
+  if (!q && (archived || S.archive)) out.unshift(h('button.banner.ghost', { onclick: () => { S.archive = !S.archive; renderList(); } }, S.archive ? '← Все чаты' : `Архив: ${archived}`));
   const incoming = S.friends.filter(f => f.relation === 'incoming');
   ui.reqDot.textContent = incoming.length; ui.reqDot.classList.toggle('hidden', !incoming.length);
   if (!q && incoming.length) out.unshift(h('button.banner', { onclick: showFriends }, icon('users', 16), `Заявки в друзья: ${incoming.length}`));
@@ -288,7 +300,7 @@ const openChat = guard(async (id, around) => {
   if (!chat) return;
   const ticket = ++opening;
   stopRecording(true);
-  S.chat = chat; S.messages = []; S.pinned = []; S.reply = S.edit = null;
+  S.chat = chat; S.messages = []; S.pinned = []; S.reply = S.edit = null; S.selected = null; nodes.clear();
   if (!document.body.classList.contains('in-chat')) { document.body.classList.add('in-chat'); history.pushState({ chat: 1 }, ''); }
   renderMain(); renderHeader(); renderComposer(); renderList();
   fill(ui.msgs, [62, 40, 75, 50, 33].map((w, i) => h('div.skeleton', { class: i % 2 ? 'mine' : '', style: `width:${w}%` })));
@@ -380,6 +392,7 @@ function searchInChat() {
 }
 
 const seen = new Set();
+const nodes = new Map();
 function renderMessages(toBottom) {
   if (!ui.msgs || !S.chat) return;
   const top = ui.scroll.scrollTop;
@@ -389,8 +402,13 @@ function renderMessages(toBottom) {
     const d = day(m.at);
     if (d !== lastDay) { out.push(h('div.day', h('span', d))); lastDay = d; }
     const prev = S.messages[S.messages.indexOf(m) - 1];
-    const el = bubble(m);
+    const sig = JSON.stringify([m.text, m.edited, m.pinned, m.reactions, m.votes, S.chat.readUpTo >= m.id, S.selected?.has(m.id), !!S.selected, S.me.premium]);
+    let hit = nodes.get(m.id);
+    if (!hit || hit.sig !== sig || hit.chat !== S.chat.id) nodes.set(m.id, hit = { sig, chat: S.chat.id, el: bubble(m) });
+    const el = hit.el;
+    el.classList.remove('cont', 'pop');
     if (prev && prev.type !== 'system' && prev.sender.id === m.sender.id && day(prev.at) === d && new Date(m.at) - new Date(prev.at) < 3e5) el.classList.add('cont');
+    if (el.classList.contains('fresh')) { el.classList.add('pop'); el.classList.remove('fresh'); }
     out.push(el);
   }
   if (!out.length) out.push(h('div.day', h('span', S.chat.type === 'saved' ? 'Сохраняйте здесь заметки и файлы' : 'Напишите первое сообщение')));
@@ -411,24 +429,31 @@ function bubble(m) {
   else if (m.type === 'file') body = h('a.filebox', { href: url, download: m.file.name }, h('span', icon('download')), h('div', h('b', m.file.name), h('small', size(m.file.size))));
   else if (m.type === 'gift') {
     const g = S.config.gifts.find(x => x.type === m.meta.gift);
-    body = h('div.giftmsg', { class: g.rarity }, giftArt(g.type), h('b', g.name), h('small', `${RARITY[g.rarity]} · №${m.meta.serial} из ${g.supply}`));
+    if (g) body = h('button.giftmsg', { class: g.rarity, style: backdrop(m.meta.attrs), onclick: () => showGift(ctx, { type: g.type, serial: m.meta.serial, attrs: m.meta.attrs, note: m.text, at: m.at }) },
+      giftArt(g.type, m.meta.attrs), h('b', g.name), h('small', `${RARITY[g.rarity]} · №${m.meta.serial} из ${g.supply}`));
+    else body = h('div.text', '🎁 Подарок из прежней коллекции');
+  } else if (m.type === 'poll') {
+    body = pollBox(m);
   } else if (m.type === 'call') {
     body = h('div.callrow', icon(m.meta.video ? 'video' : 'phone', 18), h('div', h('b', m.meta.missed ? 'Пропущенный звонок' : m.meta.video ? 'Видеозвонок' : 'Аудиозвонок'), !m.meta.missed && h('small', dur(m.meta.duration))));
   }
   const counts = {};
   for (const r of m.reactions) { counts[r.emoji] ||= { n: 0, mine: false }; counts[r.emoji].n++; if (r.userId === S.me.id) counts[r.emoji].mine = true; }
   const read = c.readUpTo >= m.id;
-  const el = h('div.msg', { class: (mine ? 'mine ' : '') + (fresh ? 'pop' : ''), 'data-id': m.id, oncontextmenu: e => { e.preventDefault(); messageMenu(m, e); } },
+  const el = h('div.msg', { class: (mine ? 'mine ' : '') + (fresh ? 'fresh ' : '') + (S.selected?.has(m.id) ? 'selected ' : ''), 'data-id': m.id, oncontextmenu: e => { e.preventDefault(); messageMenu(m, e); } },
     c.type === 'group' && !mine && h('button.msg-ava', { onclick: () => showProfile(m.sender.id) }, avatar(m.sender, 32)),
-    h('div.bubble', { onclick: e => { if (!e.target.closest('a,button,video,audio,img') && !String(getSelection())) messageMenu(m, e); } },
-      c.type === 'group' && !mine && h('b.author', m.sender.name, badges(m.sender)),
+    h('div.bubble', { onclick: e => {
+      if (S.selected) return toggleSelect(m.id);
+      if (!e.target.closest('a,button,video,audio,img') && !String(getSelection())) messageMenu(m, e);
+    } },
+      c.type === 'group' && !mine && h('b.author', { class: 'nc' + (m.sender.nameColor || 0) }, m.sender.name, badges(m.sender)),
       m.forwardedFrom && h('div.fwd', 'Переслано от ', m.forwardedFrom),
       m.reply && h('button.quote', { onclick: () => openAt(m.reply.id) }, h('b', m.reply.name), h('span', m.reply.text)),
       body,
-      m.text && h('div.text', linkify(m.text)),
+      m.text && !['poll', 'gift'].includes(m.type) && h('div.text', rich(m.text)),
       h('div.meta',
         Object.entries(counts).map(([e, v]) => h('button.react', { class: v.mine ? 'mine' : '', onclick: () => react(m, e) }, e, v.n > 1 ? ' ' + v.n : '')),
-        h('span.stamp', m.pinned && icon('pin', 11), m.edited && 'изм. ', time(m.at),
+        h('span.stamp', m.silent && '🔕', m.pinned && icon('pin', 11), m.edited && 'изм. ', time(m.at),
           mine && c.type !== 'saved' && h('span.ticks', { class: read ? 'read' : '', title: read ? 'Прочитано' : 'Отправлено' }, icon(read ? 'checks' : 'check', 14))))));
   return el;
 }
@@ -476,9 +501,10 @@ function messageMenu(m, e) {
     })),
     canPost && item('reply', 'Ответить', () => { S.reply = m; S.edit = null; renderComposer(true); }),
     m.text && item('copy', 'Копировать', () => navigator.clipboard.writeText(m.text).then(() => toast('Скопировано'))),
-    !['gift', 'call'].includes(m.type) && item('forward', 'Переслать', () => forward(m)),
+    !['gift', 'call', 'poll'].includes(m.type) && item('forward', 'Переслать', () => forward(m)),
     (c.type === 'direct' || c.type === 'saved' || manager) && item('pin', m.pinned ? 'Открепить' : 'Закрепить', guard(() => api(`/messages/${m.id}/pin`, { method: 'POST' }))),
-    mine && !['gift', 'call'].includes(m.type) && item('edit', 'Изменить', () => { S.edit = m; S.reply = null; renderComposer(true); }),
+    mine && !['gift', 'call', 'poll'].includes(m.type) && item('edit', 'Изменить', () => { S.edit = m; S.reply = null; renderComposer(true); }),
+    item('check', 'Выбрать', () => { S.selected = new Set([m.id]); renderMessages(); renderComposer(); }),
     !mine && item('flag', 'Пожаловаться', () => report({ messageId: m.id })),
     (mine || manager || c.type === 'direct') && item('trash', 'Удалить', guard(async () => {
       if (await ask('Удалить сообщение?', { input: false, ok: 'Удалить у всех', danger: true })) await api('/messages/' + m.id, { method: 'DELETE' });
@@ -497,6 +523,75 @@ const report = guard(async target => {
   toast('Жалоба отправлена');
 });
 
+// ---- опросы и выбор нескольких ----
+function pollBox(m) {
+  const total = m.votes.length, mine = m.votes.find(v => v.userId === S.me.id)?.option;
+  return h('div.poll', h('b', m.text), h('small', total ? `Голосов: ${total}` : 'Пока никто не голосовал'),
+    m.meta.options.map((o, i) => {
+      const n = m.votes.filter(v => v.option === i).length, pct = total ? Math.round(n / total * 100) : 0;
+      return h('button', { class: mine === i ? 'mine' : '', onclick: guard(() => api(`/messages/${m.id}/vote`, { method: 'POST', body: { option: i } })) },
+        h('i', { style: `width:${mine === undefined ? 0 : pct}%` }), h('span', o), mine !== undefined && h('em', pct + '%'));
+    }));
+}
+function createPoll() {
+  const chatId = S.chat.id;
+  const question = h('input', { placeholder: 'Вопрос', maxLength: 200 });
+  const options = h('div.stack');
+  const add = () => { if (options.children.length < 10) options.append(h('input', { placeholder: 'Вариант ' + (options.children.length + 1), maxLength: 80 })); };
+  add(); add();
+  const m = modal('Новый опрос', [question, options, h('button.btn.ghost', { onclick: add }, 'Добавить вариант'), h('button.btn', { onclick: guard(async () => {
+    await api(`/chats/${chatId}/polls`, { method: 'POST', body: { question: question.value, options: [...options.children].map(i => i.value) } }); m.close();
+  }) }, 'Создать опрос')]);
+}
+function toggleSelect(id) {
+  S.selected.has(id) ? S.selected.delete(id) : S.selected.add(id);
+  if (!S.selected.size) S.selected = null;
+  renderMessages(); renderComposer();
+}
+function selectionBar() {
+  const done = () => { S.selected = null; renderMessages(); renderComposer(); };
+  const picked = () => S.messages.filter(m => S.selected.has(m.id));
+  return h('div.composer.selection', h('button.ib', { onclick: done }, icon('close')), h('b', `Выбрано: ${S.selected.size}`),
+    h('button.btn.sm.ghost', { onclick: () => { navigator.clipboard.writeText(picked().map(m => m.text).filter(Boolean).join('\n')); toast('Скопировано'); done(); } }, 'Копировать'),
+    h('button.btn.sm', { onclick: () => {
+      const list = picked().filter(m => !['gift', 'call', 'poll', 'system'].includes(m.type));
+      const md = modal('Переслать в…', S.chats.filter(c => c.type !== 'channel' || c.role !== 'member').map(c => h('button.row', { onclick: guard(async () => {
+        md.close(); done();
+        for (const m of list) await api(`/messages/${m.id}/forward`, { method: 'POST', body: { chatId: c.id } });
+        toast('Переслано');
+      }) }, chatAvatar(c, 40), h('div.row-body', h('b', c.title)))));
+    } }, 'Переслать'),
+    h('button.btn.sm.danger', { onclick: guard(async () => {
+      const list = picked();
+      if (!await ask(`Удалить сообщения (${list.length})?`, { input: false, ok: 'Удалить у всех', danger: true })) return;
+      done();
+      for (const m of list) await api('/messages/' + m.id, { method: 'DELETE' });
+    }) }, 'Удалить'));
+}
+function sendOptions(x, y, input, chatId) {
+  const text = () => input.value.trim();
+  popup(x, y, [
+    item('mute', 'Отправить без звука', guard(async () => {
+      if (!text()) return;
+      await api(`/chats/${chatId}/messages`, { method: 'POST', body: { text: text(), silent: true } }); input.value = ''; drafts.delete(chatId); renderComposer(true);
+    })),
+    item('bell', 'Отправить позже', () => {
+      if (!text()) return toast('Сначала напишите сообщение');
+      const pad = n => String(n).padStart(2, '0'), d = new Date(Date.now() + 3600e3);
+      const when = h('input', { type: 'datetime-local', value: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}` });
+      const md = modal('Отправить позже', [when, h('button.btn', { onclick: guard(async () => {
+        await api(`/chats/${chatId}/schedule`, { method: 'POST', body: { text: text(), at: new Date(when.value).toISOString() } });
+        md.close(); input.value = ''; drafts.delete(chatId); renderComposer(true); toast('Запланировано');
+      }) }, 'Запланировать')]);
+    }),
+    item('file', 'Запланированные', guard(async () => {
+      const list = await api(`/chats/${chatId}/scheduled`);
+      const md = modal('Запланированные', list.length ? list.map(s => h('div.asset', h('span.asset-name', s.text, h('small', new Date(s.send_at).toLocaleString('ru'))),
+        h('button.ib', { onclick: guard(async () => { await api('/scheduled/' + s.id, { method: 'DELETE' }); md.close(); }) }, icon('trash', 16)))) : h('p.muted', 'Пусто'));
+    })),
+  ]);
+}
+
 // ---- ввод сообщения ----
 let drafts = new Map();
 const EMOJI = '😀 😂 🤣 😊 😍 🥰 😘 😎 🤩 🥳 😉 🙃 😇 🤔 🤨 😐 🙄 😴 😢 😭 😡 🤯 😱 🥶 🤝 👍 👎 👏 🙏 💪 👋 ✌️ 🤙 ❤️ 💜 💔 🔥 ✨ ⭐ 🎉 🎁 🎂 🚀 💎 👑 ⚡ 🌙 ☀️ 🐱 🐶 🍕 ☕ 🎮 🎧 📷 📌 ✅ ❌ ❓ 💯'.split(' ');
@@ -507,6 +602,7 @@ function renderComposer(focus) {
   if (c.type === 'channel' && c.role === 'member') return ui.composer.replaceChildren(h('button.readonly', { onclick: guard(async () => {
     await api(`/chats/${c.id}/prefs`, { method: 'PATCH', body: { muted: !c.muted } }); await loadChats(); }) }, c.muted ? 'Включить уведомления' : 'Выключить уведомления'));
   if (recorder) return;
+  if (S.selected) return fill(ui.composer, selectionBar());
   const chatId = c.id;
   const input = h('textarea', { rows: 1, placeholder: 'Сообщение', maxLength: 4000, value: S.edit ? S.edit.text : drafts.get(chatId) || '' });
   const grow = () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 140) + 'px'; };
@@ -538,7 +634,11 @@ function renderComposer(focus) {
       }
     } finally { busy = false; }
   });
-  action.onclick = submit;
+  let held = false, holdTimer;
+  action.onclick = () => { if (!held) submit(); held = false; };
+  action.oncontextmenu = e => { e.preventDefault(); if (input.value.trim() && !S.edit) sendOptions(e.clientX - 220, e.clientY - 180, input, chatId); };
+  action.onpointerdown = e => { holdTimer = setTimeout(() => { held = true; sendOptions(e.clientX - 220, e.clientY - 180, input, chatId); }, 550); };
+  action.onpointerup = action.onpointerleave = () => clearTimeout(holdTimer);
   input.onkeydown = e => {
     if (e.key === 'Enter' && !e.shiftKey && matchMedia('(pointer:fine)').matches) { e.preventDefault(); submit(); }
     if (e.key === 'Escape' && (S.reply || S.edit)) { S.reply = S.edit = null; renderComposer(true); }
@@ -553,7 +653,7 @@ function renderComposer(focus) {
     ctx && h('div.context', icon(S.edit ? 'edit' : 'reply', 18), h('div', h('b', S.edit ? 'Редактирование' : ctx.sender.name), h('span', preview(ctx))),
       h('button.ib', { onclick: () => { S.reply = S.edit = null; renderComposer(true); } }, icon('close', 16))),
     h('div.composer',
-      h('button.ib', { title: 'Прикрепить', onclick: e => popup(e.clientX, e.clientY - 120, [item('video', 'Фото или видео', pick('image/*,video/*')), item('file', 'Файл', pick('', true))]) }, icon('clip')),
+      h('button.ib', { title: 'Прикрепить', onclick: e => popup(e.clientX, e.clientY - 120, [item('video', 'Фото или видео', pick('image/*,video/*')), item('file', 'Файл', pick('', true)), c.type !== 'saved' && item('users', 'Опрос', createPoll), item('bell', 'Запланированные', () => sendOptions(e.clientX, e.clientY - 180, input, chatId))].filter(Boolean)) }, icon('clip')),
       h('div.inputwrap', input, h('button.ib', { type: 'button', title: 'Эмодзи', onclick: e => popup(e.clientX - 260, e.clientY - 280,
         h('div.picker-emoji', EMOJI.map(em => h('button', { onclick: ev => { ev.stopPropagation(); input.setRangeText(em, input.selectionStart, input.selectionEnd, 'end'); input.dispatchEvent(new Event('input')); } }, em)))) }, icon('smile'))),
       action));
@@ -628,12 +728,19 @@ function stopRecording(cancel) {
 function showMenu() {
   const close = () => { back.classList.add('out'); setTimeout(() => back.remove(), 200); };
   const row = (ic, label, fn, cls, extra) => h('button.item', { class: cls, onclick: () => { close(); fn(); } }, h('span.tile', icon(ic, 18)), label, extra && h('small', extra));
+  const accountsBox = h('div.accounts');
+  api('/accounts').then(list => fill(accountsBox,
+    list.filter(a => !a.current).map(a => h('button.item', { onclick: guard(async () => { await api('/accounts/switch', { method: 'POST', body: { id: a.id } }); location.reload(); }) },
+      avatar(a, 34), h('span', a.name), h('small', '@' + a.username))),
+    h('button.item', { onclick: () => { close(); hangup(); S.socket.disconnect(); $('#layers').replaceChildren(); document.body.classList.remove('in-chat'); authScreen(true); } }, h('span.tile', icon('plus', 18)), 'Добавить аккаунт'))).catch(() => {});
   const back = h('div.drawer-back', { onclick: e => { if (e.target === back) close(); } },
     h('div.drawer',
       h('div.drawer-head',
         h('div.drawer-top', avatar(S.me, 68), h('button.ib', { onclick: close, 'aria-label': 'Закрыть' }, icon('close'))),
         h('b', S.me.name, badges(S.me)), h('small', '@' + S.me.username),
+        S.me.number && h('small', fmtNumber(S.me.number)),
         h('button.nexid', { onclick: () => navigator.clipboard.writeText(S.me.nexId).then(() => toast('NEX ID скопирован')) }, h('b', S.me.nexId), icon('copy', 14))),
+      accountsBox,
       h('nav',
         row('user', 'Мой профиль', editProfile),
         row('users', 'Друзья', showFriends),
@@ -644,11 +751,13 @@ function showMenu() {
         row('diamond', 'NEXORA Premium', showPremium, 'gold', S.me.premium ? 'активен' : ''),
         row('star', 'NEX Stars и подарки', showStars, '', String(S.me.stars)),
         h('hr'),
-        row('sound', 'Звуки', showSounds),
+        row('at', 'Юзернеймы и номера', () => showAssets(ctx)),
+        row('lock', 'Настройки', () => showSettings(ctx)),
+        row('sound', 'Звуки и рингтоны', () => showSounds(ctx)),
         row('bell', 'Уведомления', askNotifications),
         row('install', 'Установить приложение', install),
         S.me.admin && row('shield', 'Админ-панель', () => window.open('/admin', '_blank')),
-        row('logout', 'Выйти', guard(async () => { await api('/logout', { method: 'POST' }); leave(); }), 'danger'))));
+        row('logout', 'Выйти', guard(async () => { const r = await api('/logout', { method: 'POST' }); r.switched ? location.reload() : leave(); }), 'danger'))));
   $('#layers').append(back);
 }
 const openSaved = guard(async () => { const { id } = await api('/chats/direct/' + S.me.id, { method: 'POST' }); await loadChats(); openChat(id); });
@@ -718,6 +827,7 @@ function chatActions(c, extra) {
   const pref = (key, value) => guard(async () => { await api(`/chats/${c.id}/prefs`, { method: 'PATCH', body: { [key]: value } }); m.close(); await loadChats(); });
   const m = modal(c.title, [extra,
     item('pin', c.pinned ? 'Открепить чат' : 'Закрепить чат', pref('pinned', !c.pinned)),
+    item('bookmark', c.archived ? 'Вернуть из архива' : 'В архив', pref('archived', !c.archived)),
     item(c.muted ? 'bell' : 'mute', c.muted ? 'Включить уведомления' : 'Выключить уведомления', pref('muted', !c.muted))]);
   return m;
 }
@@ -738,7 +848,7 @@ function showFriends() {
 const showProfile = guard(async id => {
   if (id === S.me.id) return editProfile();
   if (!id) return;
-  const { user: u, relation, gifts } = await api('/users/' + id);
+  const { user: u, relation, gifts, blocked } = await api('/users/' + id);
   const friend = async method => { await api('/friends/' + u.id, { method }); await loadFriends(); m.close(); showProfile(u.id); };
   const chat = async then => { const r = await api('/chats/direct/' + u.id, { method: 'POST' }); m.close(); await loadChats(); await openChat(r.id); then?.(); };
   const m = modal('Профиль', [
@@ -753,20 +863,21 @@ const showProfile = guard(async id => {
     relation === 'outgoing' && h('button.btn.ghost', { onclick: guard(() => friend('DELETE')) }, 'Отменить заявку'),
     relation === 'friends' && item('close', 'Удалить из друзей', guard(() => friend('DELETE')), 'danger'),
     giftShelf(gifts),
+    item('lock', blocked ? 'Разблокировать' : 'Заблокировать', guard(async () => { await api('/block/' + u.id, { method: blocked ? 'DELETE' : 'POST' }); await loadFriends(); m.close(); showProfile(u.id); }), 'danger'),
     item('flag', 'Пожаловаться на пользователя', () => report({ userId: u.id }), 'danger'),
   ]);
 });
 function profileHead(u) {
-  return h('div.profile-head', { class: u.effect ? 'fx-bg-' + u.effect : '' }, avatar(u, 96), h('h2', u.name, badges(u)),
+  return h('div.profile-head', { class: u.effect ? 'fx-bg-' + u.effect : '' }, avatar(u, 96), h('h2', { class: 'nc' + (u.nameColor || 0) }, u.name, badges(u)),
+    u.number && h('button.number', { onclick: () => navigator.clipboard.writeText(u.number).then(() => toast('Номер скопирован')) }, fmtNumber(u.number)),
     h('p', { class: u.online ? 'accent' : 'muted' }, lastSeen(u)), u.bio && h('p', u.bio),
     h('button.nexid', { onclick: () => navigator.clipboard.writeText(u.nexId).then(() => toast('NEX ID скопирован')) }, h('span', '@' + u.username), h('b', u.nexId), icon('copy', 14)));
 }
-function giftShelf(gifts) {
+function giftShelf(gifts, onChange) {
   if (!gifts.length) return null;
   return [h('h4', `Коллекция подарков · ${gifts.length}`), h('div.gifts', gifts.map(g => {
     const def = S.config.gifts.find(x => x.type === g.type);
-    return giftCard(def, h('small.serial', `№${g.serial}`), () => modal(def.name, h('div.center', h('div.giftmsg.big', { class: def.rarity }, giftArt(def.type)),
-      h('p', `${RARITY[def.rarity]} · №${g.serial} из ${def.supply}`), h('p.muted', `От: ${g.from || 'удалённый аккаунт'} · ${day(g.at)}`), g.note && h('p', '«' + g.note + '»'))));
+    return def && giftCard(def, g.attrs, h('small.serial', `${g.pinned ? '📌 ' : ''}№${g.serial}`), () => showGift(ctx, g, { own: !!onChange, onChange }));
   }))];
 }
 
@@ -796,8 +907,12 @@ const editProfile = guard(async () => {
     h('button.btn', { onclick: guard(async () => { await save({ name: name.value, bio: bio.value }); toast('Сохранено'); reopen(); }) }, 'Сохранить'),
     h('h4', 'Значок Premium'), chooser('badge', [['', '✦'], ...Object.entries(BADGE_NAMES).map(([k, [e, t]]) => [k, `${e} ${t}`])]),
     h('h4', 'Анимация профиля'), chooser('effect', [['', 'Нет'], ['aurora', 'Аврора'], ['orbit', 'Орбита'], ['pulse', 'Пульс']]),
+    h('h4', 'Эмодзи-статус · Premium'), chooser('emoji', S.config.statusEmoji.map(e => [e, e || 'Нет'])),
+    h('h4', 'Цвет имени · Premium'), h('div.chips', [0, 1, 2, 3, 4, 5, 6, 7].map(i => h('button', { class: (me.nameColor || 0) === i ? 'on' : '',
+      onclick: guard(async () => { if (!me.premium) return showPremium(); await save({ nameColor: i }); reopen(); }) }, h('b', { class: 'nc' + i }, 'Имя')))),
     me.premium && h('p.muted', `Premium до ${new Date(me.premiumUntil).toLocaleString('ru')}`),
-    giftShelf(gifts),
+    giftShelf(gifts, () => reopen()),
+    h('button.btn.ghost', { onclick: () => { m.close(); showAssets(ctx); } }, icon('at', 18), 'Юзернеймы и номера +888'),
     h('details', h('summary', 'Сменить пароль'), oldP, newP, h('button.btn.ghost', { onclick: guard(async () => {
       await api('/password', { method: 'POST', body: { old: oldP.value, password: newP.value } }); oldP.value = newP.value = ''; toast('Пароль изменён');
     }) }, 'Изменить')),
@@ -834,8 +949,9 @@ function showPremium() {
   const chips = h('div.plans', S.config.premiumDays.map(d => h('button', { class: d === days ? 'on' : '', onclick: e => { days = d; [...chips.children].forEach(b => b.classList.toggle('on', b === e.currentTarget)); } }, h('b', String(d)), 'дней')));
   modal('NEXORA Premium', [
     h('div.premium-hero', h('img', { src: '/icons/logo.png', alt: '' }), h('h2', 'Premium'), S.me.premium && h('p', `Активен до ${new Date(S.me.premiumUntil).toLocaleDateString('ru')}`)),
-    h('ul.perks', [['👑', 'Эксклюзивные значки рядом с именем'], ['🌌', 'Анимации профиля и анимированный GIF-аватар'], ['💜', '8 дополнительных реакций'],
-      ['📦', 'Файлы до 50 МБ вместо 20'], ['📌', '20 закреплённых чатов вместо 5'], ['✍️', 'Описание до 200 символов, до 50 своих групп и каналов']].map(([e, t]) => h('li', h('span', e), t))),
+    h('ul.perks', [['👑', 'Значки, эмодзи-статус и цвет имени'], ['🌌', 'Анимации профиля и GIF-аватар'], ['💜', '8 дополнительных реакций и до 3 на сообщение'],
+      ['📦', 'Файлы до 50 МБ вместо 20, хранилище 300 МБ'], ['👥', '6 аккаунтов на устройстве вместо 3'], ['🙈', 'Можно скрыть, что вы прочитали сообщение'],
+      ['🎨', 'Дополнительные обои и цвета оформления'], ['📌', '20 закреплённых чатов и 100 отложенных сообщений'], ['✍️', 'Описание до 200 символов, до 50 групп и каналов']].map(([e, t]) => h('li', h('span', e), t))),
     chips,
     h('button.btn.shine', { onclick: () => requestFlow('premium', days) }, 'Получить Premium'),
     h('small.muted', 'Оплата и выдача — через администратора. Запрос ждёт ответа 2 минуты.'),
@@ -860,44 +976,13 @@ const giftShop = guard(async target => {
   const select = h('select', { onchange: e => { to = Number(e.target.value); } }, people.map(u => h('option', { value: u.id, selected: u.id === to }, u.id === S.me.id ? 'Себе' : u.name)));
   const m = modal('Коллекционные подарки', [
     h('label', 'Получатель', select),
-    h('div.gifts', S.config.gifts.map(g => giftCard(g, [h('small', `осталось ${g.supply - (stock[g.type] || 0)}`), h('span.price', icon('star', 13), String(g.price))], guard(async () => {
+    h('div.gifts', S.config.gifts.map(g => giftCard(g, null, [h('small', `${RARITY[g.rarity]} · осталось ${g.supply - (stock[g.type] || 0)}`), h('span.price', icon('star', 13), String(g.price))], guard(async () => {
       const note = await ask(`${g.name} за ${g.price} Stars`, { placeholder: 'Подпись (необязательно)', ok: 'Отправить' });
       if (note === null) return;
       const { chatId } = await api('/gifts/send', { method: 'POST', body: { type: g.type, to, note: note.slice(0, 140) } });
       m.close(); await loadChats(); openChat(chatId);
     })))),
-    h('small.muted', 'Подарки — внутренние коллекционные предметы NEXORA с номером и ограниченным тиражом (не блокчейн-NFT).'),
+    h('small.muted', 'Металл, камень и фон выпадают случайно. Это коллекционные предметы внутри NEXORA, не блокчейн-NFT.'),
   ], { wide: true });
 });
 
-// ============ звуки ============
-function showSounds() {
-  const rows = h('div');
-  let stop = null;
-  const stopAll = () => { stop?.(); stop = null; };
-  const draw = async () => {
-    const items = [];
-    for (const [kind, title] of Object.entries(sound.KINDS)) {
-      const custom = await sound.getCustom(kind);
-      const select = h('select', { disabled: !!custom, onchange: e => { sound.settings[kind] = e.target.value; sound.save(); } },
-        custom ? h('option', 'Свой: ' + custom.name) : Object.keys(sound.PRESETS[kind]).map(n => h('option', { selected: sound.settings[kind] === n }, n)));
-      const file = h('input', { type: 'file', accept: 'audio/*', hidden: true, onchange: guard(async () => {
-        if (!file.files[0]) return;
-        await sound.setCustom(kind, file.files[0]); toast('Ваш звук сохранён на этом устройстве'); await draw();
-      }) });
-      items.push(h('div.sound-row', h('b', title), h('div', select,
-        h('button.ib', { title: 'Прослушать', onclick: async () => { stopAll(); stop = await sound.play(kind, { force: true }); } }, icon('play', 16)),
-        h('button.btn.sm.ghost', { onclick: () => file.click() }, 'Свой файл'),
-        custom && h('button.ib', { title: 'Вернуть стандартный', onclick: guard(async () => { stopAll(); await sound.removeCustom(kind); await draw(); }) }, icon('trash', 16)), file)));
-    }
-    rows.replaceChildren(...items);
-  };
-  draw();
-  modal('Звуки', [
-    h('label.switch', 'Звуки включены', h('input', { type: 'checkbox', checked: sound.settings.enabled, onchange: e => { sound.settings.enabled = e.target.checked; sound.save(); } })),
-    h('label', 'Громкость', h('input', { type: 'range', min: 0, max: 1, step: .05, value: sound.settings.volume, oninput: e => { sound.settings.volume = Number(e.target.value); sound.save(); } })),
-    rows,
-    h('h4', 'Показать, как звучит звонок'),
-    h('div.two', h('button.btn', { onclick: () => { stopAll(); testCall(false); } }, icon('phone'), 'Тестовый звонок'), h('button.btn.ghost', { onclick: () => { stopAll(); testCall(true); } }, icon('video'), 'Тестовое видео')),
-  ], { onclose: stopAll });
-}

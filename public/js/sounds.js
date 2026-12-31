@@ -1,77 +1,73 @@
-// Встроенные звуки синтезируются WebAudio (оригинальные), свои файлы хранятся на устройстве в IndexedDB.
-export const KINDS = { ringtone: 'Входящий звонок', outgoing: 'Гудки при вызове', message: 'Новое сообщение', send: 'Отправка', notify: 'Уведомление' };
-// мелодии: [нота в Гц, старт, длительность]
+// Настоящие звуки из Android (AOSP, Apache 2.0) и свои файлы пользователя (хранятся на устройстве в IndexedDB).
+export const KINDS = { ringtone: 'Входящий звонок', outgoing: 'Гудки при вызове', message: 'Сообщение в открытом чате', notify: 'Уведомление', send: 'Отправка' };
+const set = (prefix, names) => Object.fromEntries(names.map(n => [n[0].toUpperCase() + n.slice(1), `/sounds/${prefix}-${n}.mp3`]));
 export const PRESETS = {
-  ringtone: {
-    'Небула':   { wave: 'triangle', len: 2.4, notes: [[523,0,.3],[659,.15,.3],[784,.3,.3],[1047,.45,.6],[784,1,.25],[988,1.15,.7]] },
-    'Пульс':    { wave: 'square',   len: 1.8, notes: [[440,0,.12],[440,.2,.12],[660,.4,.25],[440,.8,.12],[880,1,.3]] },
-    'Кристалл': { wave: 'sine',     len: 2.6, notes: [[1319,0,.5],[1109,.25,.5],[880,.5,.5],[1319,.75,.9],[1760,1.2,.9]] },
-  },
-  outgoing: { 'Гудок': { wave: 'sine', len: 3, notes: [[425,0,1]] }, 'Волна': { wave: 'sine', len: 2.4, notes: [[392,0,.5],[523,.3,.7]] } },
-  message: { 'Капля': { wave: 'sine', len: .4, notes: [[880,0,.1],[1320,.07,.18]] }, 'Звон': { wave: 'triangle', len: .5, notes: [[1568,0,.35],[2093,.05,.35]] } },
-  send: { 'Взмах': { wave: 'sine', len: .2, notes: [[600,0,.06],[900,.04,.08]] } },
-  notify: { 'Аккорд': { wave: 'triangle', len: .8, notes: [[523,0,.5],[659,.08,.5],[784,.16,.5]] } },
+  ringtone: set('ring', ['orion', 'lyra', 'pegasus', 'luna', 'ganymede', 'atria', 'dione', 'callisto']),
+  outgoing: { 'Телефонные гудки': 'tone' },
+  message: set('msg', ['tethys', 'europa', 'io', 'rhea', 'titan']),
+  notify: set('ntf', ['elara', 'ceres', 'iapetus']),
+  send: set('send', ['tap', 'tick', 'soft']),
 };
 const load = () => { try { return JSON.parse(localStorage.getItem('nx-sound')) || {}; } catch { return {}; } };
-export const settings = { enabled: true, volume: .7, ...load() };
+export const settings = { enabled: true, volume: .8, ...load() };
 export const save = () => { try { localStorage.setItem('nx-sound', JSON.stringify(settings)); } catch {} };
 
-let ctx;
-const audio = () => { ctx ||= new AudioContext(); if (ctx.state === 'suspended') ctx.resume(); return ctx; };
-addEventListener('pointerdown', () => { try { audio(); } catch {} }, { once: true });
-
+// ---- свои звуки: библиотека треков и выбор для каждого события ----
 function idb(mode, fn) {
   return new Promise((resolve, reject) => {
-    const open = indexedDB.open('nexora', 1);
-    open.onupgradeneeded = () => open.result.createObjectStore('sounds');
+    const open = indexedDB.open('nexora-sounds', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('tracks', { keyPath: 'id' });
     open.onerror = () => reject(open.error);
     open.onsuccess = () => {
-      const tx = open.result.transaction('sounds', mode), req = fn(tx.objectStore('sounds'));
+      const tx = open.result.transaction('tracks', mode), req = fn(tx.objectStore('tracks'));
       tx.oncomplete = () => { open.result.close(); resolve(req.result); };
       tx.onerror = () => reject(tx.error);
     };
   });
 }
-export const getCustom = k => idb('readonly', s => s.get(k)).catch(() => null);
-export async function setCustom(kind, file) {
-  if (file.size > 5 * 1048576) throw new Error('Звук должен быть меньше 5 МБ');
-  if (!file.type.startsWith('audio/')) throw new Error('Нужен аудиофайл (mp3, wav, ogg, m4a)');
-  await idb('readwrite', s => s.put({ name: file.name, blob: file }, kind));
+export const tracks = () => idb('readonly', s => s.getAll()).catch(() => []);
+export async function addTrack(file) {
+  if (file.size > 15 * 1048576) throw new Error('Файл должен быть меньше 15 МБ');
+  if (!file.type.startsWith('audio/') && !/\.(mp3|m4a|wav|ogg|aac|flac)$/i.test(file.name)) throw new Error('Нужен аудиофайл: mp3, m4a, wav, ogg');
+  const id = 'own:' + Date.now() + Math.random().toString(36).slice(2, 7);
+  await idb('readwrite', s => s.put({ id, name: file.name.replace(/\.[^.]+$/, ''), blob: file }));
+  return id;
 }
-export const removeCustom = k => idb('readwrite', s => s.delete(k));
+export const removeTrack = id => idb('readwrite', s => s.delete(id));
 
-function synth(preset) {
-  const a = audio(), t = a.currentTime + .02, out = a.createGain();
-  out.gain.value = settings.volume * (preset.wave === 'square' ? .12 : .3);
-  out.connect(a.destination);
-  for (const [f, at, d] of preset.notes) {
-    const o = a.createOscillator(), g = a.createGain();
-    o.type = preset.wave; o.frequency.value = f;
-    g.gain.setValueAtTime(0, t + at);
-    g.gain.linearRampToValueAtTime(1, t + at + .015);
-    g.gain.exponentialRampToValueAtTime(.001, t + at + d);
-    o.connect(g).connect(out); o.start(t + at); o.stop(t + at + d + .02);
-  }
-  return () => out.disconnect();
+// Гудки телефонной сети: 425 Гц, 1 с сигнал, 3 с пауза.
+let ctx;
+function ringback() {
+  ctx ||= new AudioContext(); ctx.resume();
+  const gain = ctx.createGain(); gain.gain.value = 0; gain.connect(ctx.destination);
+  const osc = ctx.createOscillator(); osc.frequency.value = 425; osc.connect(gain); osc.start();
+  const level = settings.volume * .14;
+  const beep = () => { const t = ctx.currentTime; gain.gain.setTargetAtTime(level, t, .01); gain.gain.setTargetAtTime(0, t + 1, .01); };
+  beep(); const timer = setInterval(beep, 4000);
+  return () => { clearInterval(timer); try { osc.stop(); } catch {} gain.disconnect(); };
 }
 
-// возвращает функцию остановки
-export async function play(kind, { loop = false, force = false } = {}) {
+// возвращает функцию остановки; override — конкретный трек (для прослушивания)
+export async function play(kind, { loop = false, force = false, override } = {}) {
   if (!settings.enabled && !force) return () => {};
   try {
-    const custom = await getCustom(kind);
-    if (custom) {
-      const url = URL.createObjectURL(custom.blob), el = new Audio(url);
-      el.loop = loop; el.volume = settings.volume;
-      const stop = () => { el.pause(); URL.revokeObjectURL(url); };
-      el.onended = () => URL.revokeObjectURL(url);
-      await el.play();
-      if (!loop) setTimeout(stop, 15000);
+    const chosen = override || settings[kind];
+    let src = PRESETS[kind][chosen] || Object.values(PRESETS[kind])[0], url;
+    if (String(chosen).startsWith('own:')) {
+      const track = (await tracks()).find(t => t.id === chosen);
+      if (track) src = url = URL.createObjectURL(track.blob);
+    }
+    if (src === 'tone') {
+      const stop = ringback();
+      if (!loop) setTimeout(stop, 1200);
       return stop;
     }
-    const set = PRESETS[kind], preset = set[settings[kind]] || Object.values(set)[0];
-    let stopNote = synth(preset);
-    const timer = loop && setInterval(() => { stopNote = synth(preset); }, preset.len * 1000);
-    return () => { clearInterval(timer); stopNote(); };
+    const el = new Audio(src);
+    el.loop = loop; el.volume = settings.volume;
+    const stop = () => { el.pause(); if (url) URL.revokeObjectURL(url); };
+    el.onended = () => url && URL.revokeObjectURL(url);
+    await el.play();
+    if (!loop) setTimeout(stop, 12000);
+    return stop;
   } catch { return () => {}; }
 }

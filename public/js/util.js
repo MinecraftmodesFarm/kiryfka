@@ -57,6 +57,8 @@ const BADGE = {
 export const BADGE_NAMES = BADGE;
 export function badges(u) {
   return [
+    u.verified && h('span.badge.verified', { title: 'Подтверждённый аккаунт' }, '✓'),
+    u.emoji && h('span.badge', u.emoji),
     u.admin && h('span.badge.hammer', { title: 'Администратор NEXORA' }, svg(HAMMER)),
     u.premium && h('span.badge.prem', { title: 'NEXORA Premium' }, BADGE[u.badge]?.[0] || '✦'),
   ];
@@ -119,7 +121,19 @@ export const day = d => {
 };
 export const size = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' МБ' : Math.max(1, Math.round(n / 1024)) + ' КБ';
 export const dur = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-export const lastSeen = u => u.online ? 'в сети' : u.lastSeen ? `был(а) ${day(u.lastSeen).toLowerCase()} в ${time(u.lastSeen)}` : 'не в сети';
+export const lastSeen = u => u.hiddenSeen ? 'был(а) недавно' : u.online ? 'в сети' : u.lastSeen ? `был(а) ${day(u.lastSeen).toLowerCase()} в ${time(u.lastSeen)}` : 'не в сети';
+// **жирный**, __курсив__, ~~зачёркнутый~~, ||спойлер||, `код` и ссылки
+const MARKS = /(https?:\/\/[^\s]+|\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|\|\|[^|\n]+\|\||`[^`\n]+`)/g;
+export function rich(text) {
+  return text.split(MARKS).map((p, i) => {
+    if (!(i % 2)) return p;
+    if (p.startsWith('http')) return h('a', { href: p, target: '_blank', rel: 'noopener noreferrer' }, p);
+    if (p.startsWith('`')) return h('code', p.slice(1, -1));
+    const inner = p.slice(2, -2);
+    if (p.startsWith('||')) return h('span.spoiler', { onclick: e => { e.stopPropagation(); e.currentTarget.classList.add('open'); } }, inner);
+    return h(p.startsWith('**') ? 'b' : p.startsWith('__') ? 'i' : 's', inner);
+  });
+}
 export function linkify(text) {
   return text.split(/(https?:\/\/[^\s]+)/g).map((p, i) => i % 2 ? h('a', { href: p, target: '_blank', rel: 'noopener noreferrer' }, p) : p);
 }

@@ -11,6 +11,7 @@ import { api } from './api.js';
 import { admin } from './admin.js';
 import { attachRealtime } from './realtime.js';
 import { serveFile } from './files.js';
+import { extras, runScheduled } from './extras.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -19,9 +20,9 @@ async function seedAdmin() {
   const password = process.env.ADMIN_PASSWORD;
   if (!password) return console.warn('ADMIN_PASSWORD не задан — администратор не создан');
   const hash = await bcrypt.hash(password, 10);
-  let u = await one('SELECT * FROM users WHERE username=$1', [login]);
+  let u = await one('SELECT * FROM users WHERE login=$1', [login]);
   if (!u) {
-    u = await one("INSERT INTO users(nex_id,username,display_name,pass_hash,role,bio) VALUES($1,$2,$2,$3,'admin','Администратор NEXORA') RETURNING *",
+    u = await one("INSERT INTO users(nex_id,username,login,display_name,pass_hash,role,bio) VALUES($1,$2,$2,$2,$3,'admin','Администратор NEXORA') RETURNING *",
       [C.newNexId(), login, hash]);
     await C.directChat(u.id, u.id);
   } else await q("UPDATE users SET role='admin', status='active', pass_hash=$1 WHERE id=$2", [hash, u.id]);
@@ -29,9 +30,6 @@ async function seedAdmin() {
 
 await initDb();
 await seedAdmin();
-// разовая очистка временных аккаунтов и ботов из прошлой версии
-await q('DELETE FROM chats WHERE demo_owner IS NOT NULL OR id IN (SELECT m.chat_id FROM members m JOIN users u ON u.id=m.user_id WHERE u.demo OR u.is_bot)');
-await q('DELETE FROM users WHERE demo OR is_bot');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -53,6 +51,7 @@ app.get('/file/:id', (req, res, next) => serveFile(req, res).catch(next));
 
 app.use('/api', express.json({ limit: '64kb', type: 'application/json' }), (req, res, next) => { req.body ||= {}; next(); });
 app.use('/api/admin', admin);
+app.use('/api', extras);
 app.use('/api', api);
 app.use('/api', (req, res) => res.status(404).json({ error: 'Не найдено' }));
 app.get('/admin', (req, res) => res.sendFile(path.join(root, 'admin.html')));
@@ -79,6 +78,7 @@ setInterval(async () => {
     const expired = await q("UPDATE requests SET status='expired', resolved_at=now() WHERE status='pending' AND expires_at<now() RETURNING *");
     for (const r of expired) C.emit(r.user_id, 'request', r);
     await q('DELETE FROM sessions WHERE expires_at<now()');
+    await runScheduled();
   } catch (e) { console.error(e.message); }
 }, 5000).unref();
 
