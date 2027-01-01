@@ -160,7 +160,7 @@ api.get('/users/:id', user(async req => {
     blocked,
     user: C.publicUser(other, req.user.id),
     relation: !rel ? 'none' : rel.status === 'accepted' ? 'friends' : rel.a === req.user.id ? 'outgoing' : 'incoming',
-    gifts: gifts.map(g => ({ id: g.id, type: g.type, serial: g.serial, from: g.from_name, note: g.note, at: g.created_at, attrs: JSON.parse(g.attrs || '{}'), pinned: g.pinned })),
+    gifts: gifts.map(g => ({ id: g.id, type: g.type, serial: g.serial, from: g.from_name, note: g.note, at: g.created_at, attrs: JSON.parse(g.attrs || '{}'), pinned: g.pinned, price: g.price })),
   };
 }));
 api.get('/friends', user(async req => {

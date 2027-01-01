@@ -101,7 +101,7 @@ extras.post('/gifts/:id/transfer', active(async req => {
   const to = await C.userById(int(req.body.to));
   if (!to || to.id === req.user.id || to.status === 'banned') fail(404, 'Получатель не найден');
   if (!await C.areFriends(req.user.id, to.id)) fail(403, 'Передавать подарки можно друзьям');
-  await q('UPDATE gifts SET owner_id=$1, sender_id=$2, pinned=false WHERE id=$3', [to.id, req.user.id, g.id]);
+  await q('UPDATE gifts SET owner_id=$1, sender_id=$2, pinned=false, price=NULL WHERE id=$3', [to.id, req.user.id, g.id]);
   const chat = await C.directChat(req.user.id, to.id);
   await C.addMessage(chat, req.user.id, { type: 'gift', meta: { gift: g.type, serial: g.serial, attrs: JSON.parse(g.attrs || '{}') } });
   return { chatId: chat };
@@ -116,6 +116,29 @@ extras.post('/gifts/:id/convert', active(async req => {
 extras.post('/gifts/:id/pin', user(async req => {
   const g = await myGift(req);
   await q('UPDATE gifts SET pinned = NOT pinned WHERE id=$1', [g.id]);
+}));
+
+// ---------- рынок подарков ----------
+const FEE = 0.05;
+extras.post('/gifts/:id/sell', active(async req => {
+  const g = await myGift(req);
+  const price = req.body.price === null ? null : int(req.body.price);
+  if (price !== null && (price < 10 || price > 1000000)) fail(400, 'Цена: от 10 до 1 000 000 Stars');
+  await q('UPDATE gifts SET price=$1 WHERE id=$2 AND owner_id=$3', [price, g.id, req.user.id]);
+}));
+extras.get('/market', user(async req => (await q(`SELECT g.*, u.display_name AS seller FROM gifts g JOIN users u ON u.id=g.owner_id
+  WHERE g.price IS NOT NULL AND u.status<>'banned' ORDER BY g.price, g.id LIMIT 200`))
+  .map(g => ({ id: g.id, type: g.type, serial: g.serial, attrs: JSON.parse(g.attrs || '{}'), price: g.price, seller: g.seller, mine: g.owner_id === req.user.id, at: g.created_at }))));
+extras.post('/gifts/:id/buy', active(async req => {
+  const id = int(req.params.id), price = int(req.body.price);
+  const g = await one('SELECT * FROM gifts WHERE id=$1 AND price=$2', [id, price]) || fail(409, 'Подарок уже продан или цена изменилась');
+  if (g.owner_id === req.user.id) fail(400, 'Это ваш подарок');
+  const def = C.GIFTS.find(x => x.type === g.type) || fail(404, 'Подарок не найден');
+  await C.addStars(req.user.id, -price, `Покупка на рынке: ${def.name} №${g.serial}`);
+  const moved = await one('UPDATE gifts SET owner_id=$1, sender_id=$2, price=NULL, pinned=false, note=\'\' WHERE id=$3 AND owner_id=$2 AND price=$4 RETURNING id',
+    [req.user.id, g.owner_id, id, price]);
+  if (!moved) { await C.addStars(req.user.id, price, 'Возврат: подарок уже продан'); fail(409, 'Подарок уже продан'); }
+  await C.addStars(g.owner_id, price - Math.ceil(price * FEE), `Продажа: ${def.name} №${g.serial}`);
 }));
 
 // ---------- приватность, чёрный список, сеансы, удаление ----------

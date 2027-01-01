@@ -108,7 +108,7 @@ export function ask(title, { value = '', placeholder, ok = 'Готово', dange
     const m = modal(title, [text && h('p.muted', text), field,
       h('button.btn', { class: danger ? 'danger' : '', onclick: () => { result = input ? field.value.trim() : true; m.close(); } }, ok)],
       { onclose: () => resolve(result) });
-    field?.focus();
+    if (field) field.focus(); // field === false в окнах без ввода
   });
 }
 

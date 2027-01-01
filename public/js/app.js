@@ -455,6 +455,11 @@ function bubble(m) {
         Object.entries(counts).map(([e, v]) => h('button.react', { class: v.mine ? 'mine' : '', onclick: () => react(m, e) }, e, v.n > 1 ? ' ' + v.n : '')),
         h('span.stamp', m.silent && '🔕', m.pinned && icon('pin', 11), m.edited && 'изм. ', time(m.at),
           mine && c.type !== 'saved' && h('span.ticks', { class: read ? 'read' : '', title: read ? 'Прочитано' : 'Отправлено' }, icon(read ? 'checks' : 'check', 14))))));
+  if (/iPhone|iPad/.test(navigator.userAgent)) { // iOS не присылает contextmenu по долгому нажатию
+    let t; const stop = () => clearTimeout(t);
+    el.addEventListener('touchstart', e => { const p = e.touches[0]; t = setTimeout(() => messageMenu(m, p), 500); }, { passive: true });
+    for (const ev of ['touchend', 'touchmove', 'touchcancel']) el.addEventListener(ev, stop, { passive: true });
+  }
   return el;
 }
 function voicePlayer(url, total, id) {
@@ -480,6 +485,7 @@ function lightbox(src, name) {
 // ---- меню сообщения ----
 const react = guard((m, emoji) => api(`/messages/${m.id}/react`, { method: 'POST', body: { emoji } }));
 function popup(x, y, content) {
+  document.querySelector('.popback')?.remove();
   const pop = h('div.popup', content);
   const back = h('div.popback', { onclick: () => back.remove(), oncontextmenu: e => { e.preventDefault(); back.remove(); } }, pop);
   pop.addEventListener('click', e => { if (e.target.closest('button')) back.remove(); else e.stopPropagation(); });
@@ -750,6 +756,8 @@ function showMenu() {
         h('hr'),
         row('diamond', 'NEXORA Premium', showPremium, 'gold', S.me.premium ? 'активен' : ''),
         row('star', 'NEX Stars и подарки', showStars, '', String(S.me.stars)),
+        row('gift', 'Мои подарки', () => showCollection()),
+        row('diamond', 'Рынок подарков', () => showMarket()),
         h('hr'),
         row('at', 'Юзернеймы и номера', () => showAssets(ctx)),
         row('lock', 'Настройки', () => showSettings(ctx)),
@@ -968,21 +976,55 @@ const showStars = guard(async () => {
     history_.length ? history_.map(t => h('div.tx', h('span', t.note, h('small', new Date(t.created_at).toLocaleString('ru'))), h('b', { class: t.amount > 0 ? 'plus' : 'minus' }, (t.amount > 0 ? '+' : '') + t.amount))) : h('p.muted', 'Операций пока нет'),
   ]);
 });
+const ORDER = [['all', 'Все'], ['common', 'Обычные'], ['rare', 'Редкие'], ['epic', 'Эпические'], ['legendary', 'Легендарные']];
+// кнопки-фильтры по редкости над сеткой подарков
+function rarityGrid(items, card, empty) {
+  let filter = 'all';
+  const grid = h('div.gifts');
+  const draw = () => {
+    const list = items.filter(x => filter === 'all' || x.def.rarity === filter);
+    fill(grid, list.length ? list.map(card) : h('p.muted', empty));
+  };
+  const chips = h('div.chips', ORDER.map(([k, label]) => h('button', { class: k === filter ? 'on' : '', onclick: e => { filter = k; [...chips.children].forEach(b => b.classList.toggle('on', b === e.currentTarget)); draw(); } }, label)));
+  draw();
+  return [chips, grid];
+}
+const defOf = type => S.config.gifts.find(g => g.type === type);
 const giftShop = guard(async target => {
   const stock = await api('/gifts/stock');
   let to = target.id;
   const people = [S.me, ...S.friends.filter(f => f.relation === 'friends').map(f => f.user)];
   if (!people.some(u => u.id === to)) people.push(target);
   const select = h('select', { onchange: e => { to = Number(e.target.value); } }, people.map(u => h('option', { value: u.id, selected: u.id === to }, u.id === S.me.id ? 'Себе' : u.name)));
-  const m = modal('Коллекционные подарки', [
+  const m = modal(`Магазин подарков · ${S.config.gifts.length}`, [
     h('label', 'Получатель', select),
-    h('div.gifts', S.config.gifts.map(g => giftCard(g, null, [h('small', `${RARITY[g.rarity]} · осталось ${g.supply - (stock[g.type] || 0)}`), h('span.price', icon('star', 13), String(g.price))], guard(async () => {
+    rarityGrid(S.config.gifts.map(def => ({ def })), ({ def: g }) => giftCard(g, null, [h('small', `осталось ${g.supply - (stock[g.type] || 0)}`), h('span.price', icon('star', 13), String(g.price))], guard(async () => {
       const note = await ask(`${g.name} за ${g.price} Stars`, { placeholder: 'Подпись (необязательно)', ok: 'Отправить' });
       if (note === null) return;
       const { chatId } = await api('/gifts/send', { method: 'POST', body: { type: g.type, to, note: note.slice(0, 140) } });
       m.close(); await loadChats(); openChat(chatId);
-    })))),
+    }))),
     h('small.muted', 'Металл, камень и фон выпадают случайно. Это коллекционные предметы внутри NEXORA, не блокчейн-NFT.'),
+  ], { wide: true });
+});
+const showCollection = guard(async () => {
+  const { gifts } = await api('/users/' + S.me.id);
+  const items = gifts.map(g => ({ g, def: defOf(g.type) })).filter(x => x.def);
+  const kinds = new Set(items.map(x => x.g.type)).size;
+  const m = modal(`Мои подарки · ${items.length}`, [
+    h('p.muted', `Собрано видов: ${kinds} из ${S.config.gifts.length}`),
+    rarityGrid(items, ({ g, def }) => giftCard(def, g.attrs, h('small.serial', g.price ? `продаётся: ${g.price} ★` : `${g.pinned ? '📌 ' : ''}№${g.serial}`),
+      () => showGift(ctx, g, { own: true, onChange: () => { m.close(); showCollection(); } })), 'Здесь пока пусто'),
+    h('button.btn', { onclick: () => { m.close(); giftShop(S.me); } }, icon('gift', 18), 'В магазин'),
+  ], { wide: true });
+});
+const showMarket = guard(async () => {
+  const items = (await api('/market')).map(g => ({ g, def: defOf(g.type) })).filter(x => x.def);
+  const reopen = () => { m.close(); showMarket(); };
+  const m = modal('Рынок подарков', [
+    h('p.muted', `Ваш баланс: ${S.me.stars} Stars. Свой подарок выставляется из раздела «Мои подарки».`),
+    rarityGrid(items, ({ g, def }) => giftCard(def, g.attrs, [h('small', g.mine ? 'ваш лот' : g.seller), h('span.price', icon('star', 13), String(g.price))],
+      () => showGift(ctx, g, g.mine ? { own: true, onChange: reopen } : { buy: reopen })), 'Сейчас никто ничего не продаёт'),
   ], { wide: true });
 });
 

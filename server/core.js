@@ -11,20 +11,43 @@ export const NAME_COLORS = 8;
 export const PREMIUM_DAYS = [7, 30, 90, 365];
 export const STAR_PACKS = [100, 500, 1000, 5000];
 export const GIFTS = [
-  { type: 'coin',  name: 'Монета NEXORA',    rarity: 'common',    price: 25,   supply: 10000 },
-  { type: 'heart', name: 'Рубиновое сердце', rarity: 'common',    price: 50,   supply: 8000 },
-  { type: 'ring',  name: 'Перстень',         rarity: 'rare',      price: 150,  supply: 3000 },
-  { type: 'cup',   name: 'Кубок чемпиона',   rarity: 'rare',      price: 250,  supply: 2000 },
-  { type: 'globe', name: 'Снежный шар',      rarity: 'rare',      price: 400,  supply: 1500 },
-  { type: 'star',  name: 'Золотая звезда',   rarity: 'epic',      price: 600,  supply: 700 },
-  { type: 'gem',   name: 'Бриллиант',        rarity: 'epic',      price: 900,  supply: 500 },
+  { type: 'coin', name: 'Монета NEXORA', rarity: 'common', price: 25, supply: 10000 },
+  { type: 'candy', name: 'Карамельная трость', rarity: 'common', price: 25, supply: 10000 },
+  { type: 'clover', name: 'Клевер удачи', rarity: 'common', price: 40, supply: 9000 },
+  { type: 'heart', name: 'Сердце', rarity: 'common', price: 50, supply: 8000 },
+  { type: 'bauble', name: 'Ёлочный шар', rarity: 'common', price: 50, supply: 8000 },
+  { type: 'bell', name: 'Колокольчик', rarity: 'common', price: 75, supply: 7000 },
+  { type: 'giftbox', name: 'Праздничная коробка', rarity: 'common', price: 80, supply: 7000 },
+  { type: 'dice', name: 'Игральные кости', rarity: 'common', price: 100, supply: 6000 },
+  { type: 'ring', name: 'Перстень', rarity: 'rare', price: 150, supply: 3000 },
+  { type: 'tree', name: 'Новогодняя ёлка', rarity: 'rare', price: 175, supply: 3000 },
+  { type: 'snowman', name: 'Снеговик', rarity: 'rare', price: 200, supply: 2500 },
+  { type: 'cup', name: 'Кубок чемпиона', rarity: 'rare', price: 250, supply: 2000 },
+  { type: 'key', name: 'Ключ от города', rarity: 'rare', price: 250, supply: 2000 },
+  { type: 'medal', name: 'Орден почёта', rarity: 'rare', price: 300, supply: 2000 },
+  { type: 'potion', name: 'Эликсир', rarity: 'rare', price: 350, supply: 1800 },
+  { type: 'globe', name: 'Снежный шар', rarity: 'rare', price: 400, supply: 1500 },
+  { type: 'lantern', name: 'Фонарь странника', rarity: 'rare', price: 400, supply: 1500 },
+  { type: 'hourglass', name: 'Песочные часы', rarity: 'rare', price: 450, supply: 1500 },
+  { type: 'star', name: 'Звезда', rarity: 'epic', price: 600, supply: 700 },
+  { type: 'bolt', name: 'Молния', rarity: 'epic', price: 650, supply: 700 },
+  { type: 'moon', name: 'Полумесяц', rarity: 'epic', price: 700, supply: 700 },
+  { type: 'rocket', name: 'Ракета', rarity: 'epic', price: 750, supply: 600 },
+  { type: 'planet', name: 'Планета Некс', rarity: 'epic', price: 800, supply: 600 },
+  { type: 'shield', name: 'Щит хранителя', rarity: 'epic', price: 850, supply: 500 },
+  { type: 'gem', name: 'Бриллиант', rarity: 'epic', price: 900, supply: 500 },
+  { type: 'crystals', name: 'Друза кристаллов', rarity: 'epic', price: 1100, supply: 450 },
+  { type: 'sword', name: 'Клинок чести', rarity: 'legendary', price: 1500, supply: 300 },
+  { type: 'lamp', name: 'Лампа желаний', rarity: 'legendary', price: 1800, supply: 250 },
+  { type: 'egg', name: 'Яйцо дракона', rarity: 'legendary', price: 2000, supply: 200 },
   { type: 'crown', name: 'Императорская корона', rarity: 'legendary', price: 2500, supply: 100 },
+  { type: 'scepter', name: 'Скипетр NEXORA', rarity: 'legendary', price: 3500, supply: 50 },
 ];
 // у каждого экземпляра свой набор характеристик; chance — в процентах
 export const TRAITS = {
-  metal: [['Золото', 45], ['Розовое золото', 30], ['Платина', 18], ['Чёрный хром', 7]],
-  stone: [['Аметист', 35], ['Сапфир', 25], ['Рубин', 20], ['Изумруд', 15], ['Бриллиант', 5]],
-  backdrop: [['Графит', 30], ['Полночь', 27], ['Бордо', 20], ['Изумрудная ночь', 15], ['Аврора', 8]],
+  metal: [['Золото', 38], ['Розовое золото', 25], ['Платина', 16], ['Чёрный хром', 6], ['Синяя сталь', 5], ['Медь', 10]],
+  stone: [['Аметист', 28], ['Сапфир', 21], ['Рубин', 18], ['Изумруд', 14], ['Бриллиант', 4], ['Розовый кварц', 10], ['Оникс', 5]],
+  backdrop: [['Графит', 22], ['Полночь', 19], ['Бордо', 14], ['Изумрудная ночь', 11], ['Аврора', 5], ['Океан', 11], ['Закат', 9], ['Снежная ночь', 7], ['Чистое золото', 2]],
 };
 export function rollTraits() {
   return Object.fromEntries(Object.entries(TRAITS).map(([key, list]) => {
